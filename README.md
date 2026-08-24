@@ -495,6 +495,8 @@ compiler-grade layer, all `$0` and deterministic (no model, no key):
   **MQL5** files (`.mq5`, `.mqh`) use the C++ parser for definitions, local
   includes and calls. UTF-8 and BOM-tagged UTF-16LE are supported. MQL5-specific
   declarations such as `input` may be skipped by the parser.
+  **HTML** (`.html`, `.htm`) is indexed as a file node only (no HTML-structure
+  extraction), so templates are findable by name.
 
 - **Single-file components**: **Vue** (`.vue`), **Svelte** (`.svelte`) and
   **Astro** (`.astro`). The wrapper grammar only locates the `<script>` block
@@ -510,7 +512,7 @@ compiler-grade layer, all `$0` and deterministic (no model, no key):
   own files. It's best-effort: a missing or failed server leaves those languages
   on the AST graph while the other servers still run.
 
-Twenty-eight languages, plus Vue, Svelte and Astro single-file components. A file whose language isn't listed is skipped, not
+Twenty-nine languages, plus Vue, Svelte and Astro single-file components. A file whose language isn't listed is skipped, not
 indexed. Adding a broad-tier language is a small contribution; see
 [CREDITS.md](CREDITS.md) for the folks who added the current set.
 
