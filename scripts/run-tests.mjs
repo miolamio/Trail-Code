@@ -11,7 +11,7 @@
  * Enumerating the files here instead means `npm test` behaves identically in
  * cmd.exe, PowerShell, bash and CI, on any supported Node.
  */
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
@@ -64,13 +64,32 @@ if (rawConcurrency !== undefined && rawConcurrency !== "") {
 const runTmp = mkdtempSync(join(tmpdir(), "trail-test-run-"));
 const tmpEnv = { TMPDIR: runTmp, TEMP: runTmp, TMP: runTmp };
 
+// The whole run gets a throwaway home. `graft init` writes outside the repo — hooks
+// and a helper under ~/.claude, ~/.claude.json, ~/.codex's hooks.json and
+// config.toml — and first retracts every agent it wasn't asked to wire. So a test
+// that spawns the CLI, or calls runInit/runRetract, without its own `home` rewired
+// the developer's real agents: one run of this suite removed Codex's graft MCP
+// server and hooks from ~/.codex. `homedir()` reads HOME on posix and USERPROFILE on
+// Windows, so both point here; CLAUDE_CONFIG_DIR, CODEX_HOME and TRAIL_HOME would
+// route writes around it, so they are dropped. The scratch home carries its own
+// ~/.gitconfig identity — as a file rather than in gitEnv, because GIT_CONFIG_*
+// outranks the repo-level identity some tests set and assert on. It sits inside
+// runTmp, so the cleanup below removes it too.
+const home = join(runTmp, "home");
+mkdirSync(home);
+writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = graft tests\n\temail = tests@graft.invalid\n");
+
 // A graft repo moves to trail when a session opens on a machine with the trail
 // command, so a contributor who has trail installed would see test repos move.
 // Off for the run; the tests of the move turn it back on.
+const env = { ...process.env, ...gitEnv, ...tmpEnv, HOME: home, USERPROFILE: home, GRAFT_NO_TRAIL_SWITCH: "1" };
+delete env.CLAUDE_CONFIG_DIR;
+delete env.CODEX_HOME;
+delete env.TRAIL_HOME;
 const result = spawnSync(process.execPath, ["--import", "tsx", "--test", ...concurrencyArgs, ...files], {
   cwd: repoRoot,
   stdio: "inherit",
-  env: { ...process.env, ...gitEnv, ...tmpEnv, GRAFT_NO_TRAIL_SWITCH: "1" },
+  env,
 });
 try {
   rmSync(runTmp, { recursive: true, force: true });
