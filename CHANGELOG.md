@@ -17,6 +17,10 @@
 - **A `.vue`, `.svelte` or `.astro` wrapper grammar that crashes is a build
   error** for that file, not a file with no symbols cached as a success
   (#340).
+- **A very deeply nested syntax tree no longer fails with `Maximum call
+  stack size exceeded`.** A C++ header read by the C grammar can nest one
+  level per element of a large initializer. The breadth tier now walks
+  trees with an explicit stack (#340).
 
 ## 0.30.5
 
