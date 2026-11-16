@@ -7,7 +7,7 @@ import { underGraft, main, lastFileScopeHint, promptAskTimeout, graftStatuslineW
 import { readStats, readSession } from '../src/claude/state.js';
 import { runSync } from '../src/claude/sync-run.js';
 import { buildGraph } from '../src/graph/build.js';
-import { fingerprintPath } from '../src/graph/fingerprint.js';
+import { fingerprintPath, writeFingerprint } from '../src/graph/fingerprint.js';
 import { writeWorkspace } from '../src/graph/workspace.js';
 import { runStaleCount } from '../src/claude/stale-count-run.js';
 import { savingsLine } from '../src/context/savings.js';
@@ -155,6 +155,27 @@ test("runSync's default build retains extension selection after an extractor cha
     runSync(d);
     assert.deepEqual(JSON.parse(readFileSync(argsFile, 'utf8')), [
       'build', '.', '--dir', resolveContextDir(d), '--extensions', '.go', '.rs',
+    ]);
+  } finally {
+    delete process.env.GRAFT_TEST_CLI;
+    delete process.env.GRAFT_DIR;
+  }
+});
+
+test("runSync's default build retains --only-dir selection", () => {
+  const d = mkdtempSync(join(tmpdir(), 'graft-sync-only-dir-'));
+  const argsFile = join(d, 'args-seen.json');
+  const stub = join(d, 'build-stub.cjs');
+  writeFileSync(stub, `require('fs').writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2)));`);
+  process.env.GRAFT_TEST_CLI = stub;
+  process.env.GRAFT_DIR = 'elsewhere';
+  try {
+    const outDir = resolveContextDir(d);
+    // A flag-shaped entry is dropped, never passed on as a CLI flag.
+    writeFingerprint(outDir, {}, ['src/a', '--base-url', 'src/b']);
+    runSync(d);
+    assert.deepEqual(JSON.parse(readFileSync(argsFile, 'utf8')), [
+      'build', '.', '--dir', outDir, '--only-dir', 'src/a', '--only-dir', 'src/b',
     ]);
   } finally {
     delete process.env.GRAFT_TEST_CLI;
