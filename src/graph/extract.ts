@@ -354,6 +354,8 @@ export interface WalkCtx {
   goReceiverVar: string | null; // Go receiver var, e.g. `w` in `func (w *Worker)`
   importedSymbols: ReadonlyMap<string, { name: string; specifier: string }>;
   goImports: ReadonlyMap<string, string>;
+  /** Java single-type imports: simple class name → fully qualified name. */
+  javaImports: ReadonlyMap<string, string>;
   goLocals: ReadonlyMap<string, number>;
   /** Python: local name → module it binds (`import m`, `import m as x`,
    * `from p import m`). Empty for every other language. */
@@ -409,6 +411,7 @@ function extractTree(rel: string, source: string, lang: Language, root: SyntaxNo
   const importedSymbols = collectImportedSymbols(root, lang);
   const goImports = lang === "go" ? collectGoImports(root) : new Map<string, string>();
   const pyModules = lang === "python" ? collectPyModules(root) : new Map<string, PyModuleBinding>();
+  const javaImports = lang === "java" ? collectJavaImports(root) : new Map<string, string>();
   const rGenerics = lang === "r" ? collectRGenerics(root) : EMPTY_SET;
 
   const nodes: NodeV1[] = [
@@ -443,6 +446,7 @@ function extractTree(rel: string, source: string, lang: Language, root: SyntaxNo
     goReceiverVar: null,
     importedSymbols,
     goImports,
+    javaImports,
     goLocals: new Map(),
     pyModules,
     rR6Access: null,
@@ -819,7 +823,10 @@ function walk(node: SyntaxNode, ctx: WalkCtx, out: NodeV1[], edges: RawEdge[], m
             ? ctx.goImports.get(callee.receiver)
             : undefined;
         const pyModule = !recvType && callee.receiver ? ctx.pyModules.get(callee.receiver) : undefined;
-        if (recvType) edges.push({ ...callEdge, recvType });
+        // A Java receiver that is a single-type import names where its class lives, so a
+        // class imported from outside the repo is not matched to an in-repo one of the same name.
+        const javaImport = ctx.lang === "java" && recvType === callee.receiver ? ctx.javaImports.get(recvType!) : undefined;
+        if (recvType) edges.push({ ...callEdge, recvType, ...(javaImport ? { specifier: javaImport } : {}) });
         else if (goPackage) edges.push({ ...callEdge, specifier: goPackage });
         else if (pyModule)
           edges.push({
@@ -952,6 +959,17 @@ function collectGoLocals(definition: SyntaxNode): Map<string, number> {
     node.namedChildren.forEach(visit);
   };
   visit(definition);
+  return out;
+}
+
+function collectJavaImports(root: SyntaxNode): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const node of root.namedChildren) {
+    if (node.type !== "import_declaration" || node.children.some((c) => c.type === "static" || c.type === "asterisk")) continue;
+    const fqn = importSpecifier(node, "java");
+    const simple = fqn?.split(".").at(-1);
+    if (fqn && simple) out.set(simple, fqn);
+  }
   return out;
 }
 
