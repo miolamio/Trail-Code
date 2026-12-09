@@ -24,7 +24,7 @@
  * `shell.ts`, which loads only its lexer.
  */
 import type { GatedKind } from '../trace/types.js';
-import { hookUnrun, quotedTextHit, simpleCommands } from '../trace/shell.js';
+import { hookUnrun, quotedDataOnly, quotedTextHit, simpleCommands } from '../trace/shell.js';
 
 export const MAX_RUN_LINES = 12;
 export const MAX_STEP_CHARS = 300;
@@ -382,10 +382,10 @@ const namesHook = (t: string) => hookNamed(t) === true;
 /** fix-lab5: a command only naming a hook script leaves it unrun (shell-words' hookUnrun: a read, a delete, a check, an edit of another file). */
 const leavesHookUnrun = <T>(head: string, bodies: string[], hitOf: (text: string) => T | null) => hookUnrun(head, bodies, hitOf, namesHook);
 
-/** D116 item 2: the hook script is run, not only read (an argument of grep, sed, cat, a pager, head, git log) or named (fix-lab5). */
+/** D116 item 2: the hook script is run, not only read (an argument of grep, sed, cat, a pager, head, git log) or named (fix-lab5), nor only quoted data of a command made of data programs alone (an echo, a commit message, #832). */
 function runsHookScript(raw: string): boolean {
   if (raw.length > TEXT_MAX) return true;
-  return quotedTextHit(raw, hookNamed, true, 0, leavesHookUnrun) !== null;
+  return quotedTextHit(raw, hookNamed, true, 0, leavesHookUnrun) !== null && !quotedDataOnly(raw, hookNamed);
 }
 
 /** P28's words, with the person's own command when the name and version are written out (else `<name>`, `<n>`). */

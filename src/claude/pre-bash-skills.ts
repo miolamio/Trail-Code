@@ -30,7 +30,7 @@
  * Anything thrown lets the command through: a hook that can wedge every
  * shell command is worse than none.
  */
-import { bareCommand, normalizeCommand, programOf, simpleCommands, stepMatches } from '../trace/shell.js';
+import { bareCommand, normalizeCommand, programOf, quotedDataOnly, simpleCommands, stepMatches } from '../trace/shell.js';
 import { markAsked, markHanded, readGateFile, skillsOnFast, trailHomeFast, type GateFile, type GateGroup } from '../trace/gate-file.js';
 import { agentGuard, gatedAnywhere, gatedKind, gatedWhat, shellWords } from '../skills/risk.js';
 import { hostFacts, isTestHome, labInteractive } from '../skills/host-facts.js';
@@ -63,6 +63,22 @@ export function runsTrailSkillsGate(cmd: string): boolean {
     return false;
   });
 }
+/** The old entry test: the gate verbs anywhere in the text, or in the words the shell runs (`tr''ail sk"ills" add`). */
+const namesSaveGate = (cmd: string) => SAVE_GATE.test(cmd) || SAVE_GATE.test(guardWords(cmd));
+
+/**
+ * Whether the save gate decides this command. A direct run (`runsTrailSkillsGate`) always enters. Otherwise the old
+ * text test stays the fallback: a command that names the gate verbs enters unless `quotedDataOnly` proves the whole
+ * command is data programs holding them only in quoted text (an echo, a git commit message, a grep pattern), with any
+ * heredoc body behind a quoted opener. So `bash -c '…'`, `eval`, `xargs`, `npx -y …`, `node dist/bin/trail.js …`
+ * and an unquoted heredoc body (where the shell runs `$(…)`) still enter, as they did before #832.
+ */
+export function entersSaveGate(cmd: string): boolean {
+  if (runsTrailSkillsGate(cmd)) return true;
+  if (!namesSaveGate(cmd)) return false;
+  return !quotedDataOnly(cmd, (t) => (namesSaveGate(t) ? true : null));
+}
+
 /** How long a yes to the first step of a group covers its later steps. */
 export const APPROVED_MS = 30 * 60 * 1000;
 const SHOWN_MAX = 500;
@@ -92,7 +108,7 @@ export async function preBashSkills(input: any, dir: string, env: NodeJS.Process
       return { permissionDecision: 'deny', reason: sure.deny };
     }
     // 3. The only path that loads more code.
-    if (runsTrailSkillsGate(cmd)) {
+    if (entersSaveGate(cmd)) {
       const { saveOrLessonGate } = await import('../skills/save-gate.js');
       return saveOrLessonGate(input, dir, env);
     }

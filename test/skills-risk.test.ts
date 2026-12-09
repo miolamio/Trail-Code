@@ -223,3 +223,49 @@ test('a hook file named in quoted data or a commit message leaves the hook unrun
   ]) assert.equal(agentGuard(cmd), null, cmd);
   assert.equal(agentGuard("echo '{}' | node graft-hooks.cjs pre-bash")?.hit, 'hook-script');
 });
+
+// TRL-20: echo, printf and git bookkeeping leave a named hook unrun only when a
+// heredoc body is literal (quoted opener). An unquoted body expands `$(…)` and
+// backticks, so the hook in it runs.
+test('an unquoted heredoc body under git, echo or cat that runs a hook script is the run', () => {
+  const hook = 'node .claude/helpers/trail-hooks.cjs stop';
+  for (const cmd of [
+    `git commit -F - <<EOF\n$(${hook})\nEOF`,
+    `git commit -F - <<EOF\n\`${hook}\`\nEOF`,
+    `echo done <<EOF\n$(${hook})\nEOF`,
+    `printf x <<EOF\n\`${hook}\`\nEOF`,
+    `cat <<EOF\n$(${hook})\nEOF`,
+    `cat <<EOF\n\`${hook}\`\nEOF`,
+    `git grep -O'${hook}' foo`,
+    `git grep -lO'${hook}' foo`,
+    `git grep "-"O'${hook}' foo`,
+    `git grep --open='${hook}' foo`,
+    `bash -c '${hook}'`,
+    `sh -c "${hook}"`,
+    // an unquoted delimiter that starts with a non-word character
+    `git commit -F - <<@X\n$(${hook})\n@X`,
+    `echo done <<.X\n$(${hook})\n.X`,
+    // another segment picks the quoted words up
+    `echo '${hook}'; eval "$_"`,
+    `printf -v X '%s' '${hook}'; eval "$X"`,
+    `echo '${hook}' >&run.sh; sh run.sh`,
+    `env -S '${hook}' echo`,
+  ]) assert.equal(agentGuard(cmd)?.hit, 'hook-script', cmd);
+  for (const cmd of [
+    `git commit -F - <<'EOF'\n$(${hook}) and \`${hook}\`\nEOF`,
+    `echo done <<"EOF"\n$(${hook})\nEOF`,
+  ]) assert.equal(agentGuard(cmd), null, cmd);
+});
+
+// TRL-20: the skills switch in an unquoted heredoc body runs; behind a quoted opener it is words.
+test('a skills switch in an unquoted heredoc body under git, echo or cat is the run', () => {
+  const on = ['trail', 'skills', 'on'].join(' ');
+  for (const cmd of [
+    `git commit -F - <<EOF\n$(${on})\nEOF`,
+    `echo x <<EOF\n\`${on}\`\nEOF`,
+    `cat <<EOF\n$(${on})\nEOF`,
+    `bash -c "${on}"`,
+    `sh -c '${on}'`,
+  ]) assert.equal(agentGuard(cmd)?.hit, 'skills-on', cmd);
+  assert.equal(agentGuard(`git commit -F - <<'EOF'\n$(${on})\nEOF`), null);
+});

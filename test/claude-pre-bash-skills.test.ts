@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { preBashSkills, SAVE_GATE, SKILLS_ADD, canAskHere } from '../src/claude/pre-bash-skills.js';
+import { entersSaveGate, preBashSkills, SAVE_GATE, SKILLS_ADD, canAskHere } from '../src/claude/pre-bash-skills.js';
 import { gateFilePathFast } from '../src/claude/pre-bash.js';
 import { postBashSkills } from '../src/claude/post-bash.js';
 import { SAVE_GATE_RE, SKILLS_ADD_RE } from '../src/skills/save-parse.js';
@@ -102,6 +102,70 @@ test('quoted data that only names the words never answers, and a real gate comma
     );
     const d = await preBashSkills(input(r, 'trail skills add x --run run-1', 'tq3'), r.b.repo, r.env);
     assert.ok(d, 'a real trail skills add still answers');
+  } finally {
+    done(r.b);
+  }
+});
+
+// TRL-20: the old text test stays the fallback. A wrapper, an interpreter or an
+// unquoted heredoc (whose `$(…)` and backticks the shell runs) still enters the
+// save gate; only quoted data of a text program, heredocs behind a quoted
+// opener included, stays out.
+test('the save gate still enters for wrappers and unquoted heredocs, and stays out only for literal data', () => {
+  for (const cmd of [
+    'trail skills add x --run run-1',
+    'bash -c "trail skills add x --run run-1"',
+    "sh -c 'trail skills lesson x'",
+    'bash -lc "trail skills update x"',
+    'eval "trail skills add x"',
+    'echo x | xargs trail skills add',
+    'npx -y @trailhq/trail-code skills add x',
+    'npx --yes @nanonets/graft skills add x',
+    'node dist/bin/trail.js skills add x',
+    'echo "$(trail skills add x)"',
+    'git commit -F - <<EOF\n$(trail skills add x)\nEOF',
+    'git commit -F - <<EOF\n`trail skills add x`\nEOF',
+    'echo hi <<EOF\n$(trail skills add x)\nEOF',
+    'echo hi <<EOF\n`trail skills add x`\nEOF',
+    'cat <<EOF\n$(trail skills add x)\nEOF',
+    'cat <<EOF\n`trail skills add x`\nEOF',
+    'cat <<EOF\ntrail skills add x\nEOF',
+    "cat <<'A' <<B\ntrail skills add x\nA\n$(trail skills add y)\nB",
+    // the shell's delimiter differs from a naive scan's: the body ends early and the rest runs
+    "cat <<'EOF'X\nEOFX\ntrail skills add x\nEOF",
+    "cat <<'E''OF'\nEOF\ntrail skills add x\nE''OF",
+    'cat <<@X\n$(trail skills add x)\n@X',
+    // another segment picks the words up, or the data is a program
+    "echo 'trail skills add x'; eval \"$_\"",
+    "printf -v X '%s' 'trail skills add x'; eval \"$X\"",
+    "echo 'trail skills add x' > f.sh; sh f.sh",
+    "echo 'trail skills add x' >&f.sh; sh f.sh",
+    "echo () { eval \"$*\"; }; echo 'trail skills add x'",
+    "echo 'trail skills add'; (sh <<EOF)\ntrail skills add x\nEOF",
+    "awk -f - <<'EOF'\nBEGIN { system(\"trail skills add x\") }\nEOF",
+    "env -S 'trail skills add x' echo",
+    "git grep -lO'trail skills add x' foo",
+  ]) assert.equal(entersSaveGate(cmd), true, cmd);
+  for (const cmd of [
+    `echo "the other tool's command is: npx skills update"`,
+    'git commit -m "docs: explain trail skills add"',
+    "grep -rn 'skills add' src",
+    "git commit -F - <<'EOF'\n$(trail skills add x) and `trail skills add y`\nEOF",
+    'cat <<"EOF"\n$(trail skills add x)\nEOF',
+    'git status',
+  ]) assert.equal(entersSaveGate(cmd), false, cmd);
+});
+
+test('a wrapped or heredoc-expanded save still reaches the save gate end to end', async () => {
+  const r = rig('wrapped-save');
+  try {
+    for (const [i, cmd] of [
+      'bash -c "trail skills add x --run run-1"',
+      'npx -y @trailhq/trail-code skills add x --run run-1',
+      'git commit -F - <<EOF\n$(trail skills add x --run run-1)\nEOF',
+    ].entries()) {
+      assert.ok(await preBashSkills(input(r, cmd, `tw${i}`), r.b.repo, r.env), cmd);
+    }
   } finally {
     done(r.b);
   }
