@@ -38,7 +38,7 @@ function flushReadyHome(): string {
 }
 
 function interceptSpawn() {
-  const spawn = mock.method(childProcess, 'spawn', () => ({ unref() {} }) as ChildProcess);
+  const spawn = mock.method(childProcess, 'spawn', () => ({ pid: 4242, once() { return this; }, unref() {} }) as unknown as ChildProcess);
   syncBuiltinESMExports();
   return spawn;
 }
