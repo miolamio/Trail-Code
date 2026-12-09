@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { globalCopyCovers } from "../src/claude/hook-layers.js";
 import { hooksShim } from "../src/claude/shim-template.js";
+import { mergeGraftHooks } from "../src/claude/settings-merge.js";
 
 /** A home with ~/.claude hooks for `events`, calling a shim with `shim` as its bytes. */
 function homeWith(events: string[], shim = hooksShim()): { home: string; globalShim: string } {
@@ -65,4 +66,12 @@ test("with CLAUDE_CONFIG_DIR elsewhere, Claude Code never runs the ~/.claude cop
   assert.equal(globalCopyCovers("pre-bash", repoShim, home, { CLAUDE_CONFIG_DIR: elsewhere }), false);
   assert.equal(globalCopyCovers("session-start", repoShim, home, { CLAUDE_CONFIG_DIR: join(home, ".claude") }), true, "pointing at ~/.claude itself changes nothing");
   assert.equal(globalCopyCovers("session-start", repoShim, home, {}), true);
+});
+
+test("the repo's copy stands down for every event init writes to ~/.claude, SessionEnd's guarded form included", () => {
+  const { home } = homeWith([]);
+  const helpers = join(home, ".claude", "helpers").replace(/\\/g, "/");
+  writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify(mergeGraftHooks({}, helpers).merged));
+  for (const event of ["session-start", "prompt", "stop", "session-end"])
+    assert.equal(globalCopyCovers(event, repoShim, home, {}), true, event);
 });

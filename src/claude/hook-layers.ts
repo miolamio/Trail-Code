@@ -30,8 +30,10 @@ import { detectHost, type Host } from "../trace/host.js";
 const RUNS_GLOBAL_COPY: ReadonlySet<Host> = new Set<Host>(["claude", "cursor"]);
 
 /** `node "<shim>" <event>`, the form hosts/claude-global.ts writes, with the
- * `|| exit 0` PreToolUse carries (settings-merge.ts failOpen). */
-const COMMAND = /^node\s+"([^"]+)"\s+(\S+)(?:\s+\|\|\s+exit\s+0)?$/;
+ * `|| exit 0` PreToolUse carries (settings-merge.ts failOpen). SessionEnd loads
+ * the shim through `node --input-type=commonjs -e "…" -- "<shim>" session-end`,
+ * so it exits quietly when a worktree took the shim away (settings-merge.ts). */
+const COMMAND = /^node\s+(?:--input-type=commonjs\s+-e\s+"[^"]*"\s+--\s+)?"([^"]+)"\s+(\S+)(?:\s+\|\|\s+exit\s+0)?$/;
 
 /**
  * True when this hook process runs from the repo's shim and the `~/.claude`
