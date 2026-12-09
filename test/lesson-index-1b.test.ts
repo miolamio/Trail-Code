@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, u
 import { join } from 'node:path';
 import { wallLessons, writeLesson } from '../src/skills/lessons.js';
 import { everyRepoDir } from '../src/notes/every-repo.js';
-import { lessonIndexPath, refreshLessonIndex } from '../src/notes/lesson-index.js';
+import { lessonIndexPath, RACY_MS, refreshLessonIndex } from '../src/notes/lesson-index.js';
 import { tmpRepo } from './helpers.js';
 import { timeBar } from './machine-speed.js';
 
@@ -53,6 +53,8 @@ test('D117 (4): with the index warm, a wall hit reads 1,000 every-repo learnings
   for (let i = 1; i <= 5; i++) wall(env, `2026-10-0${i}`, `"rootless Docker not found": colima start ${i}`);
   const cold = cpuMs(() => assert.equal(wallLessons('docker-rootless', SHOP, env).length, 5));
   assert.equal(existsSync(lessonIndexPath(env)), false, 'a read alone writes no index (R34)');
+  // Files written this close to the index's stat are read again until a later write (RACY_MS): let the clock move on.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RACY_MS + 20);
   refreshLessonIndex(SHOP, env);
   assert.ok(existsSync(lessonIndexPath(env)));
   const warm: number[] = [];
@@ -72,7 +74,8 @@ test('D117 (4): a stale index is never believed: an edit in place, a new file, a
   const b = wall(env, '2026-10-02', '"rootless Docker not found": colima restart');
   refreshLessonIndex(SHOP, env);
   assert.deepEqual(wallLessons('docker-rootless', SHOP, env).map((l) => l.text), ['"rootless Docker not found": colima start', '"rootless Docker not found": colima restart']);
-  // In place, same size, same second: only the content differs.
+  // In place, same size, same second: only the content differs. On Windows the edit can land in the same ~15.6 ms
+  // clock tick as the refresh's stat, so even ctime stays: the entry's own stamp says it can't be trusted yet.
   const t = new Date('2026-10-02T10:00:00.000Z');
   utimesSync(a, t, t);
   refreshLessonIndex(SHOP, env);

@@ -13,6 +13,18 @@
   clone to get the machine-wide wiring. Worktrees of a repo that was set up,
   and checkouts whose `graft/` folder was deleted, keep refreshing it as
   before (#878).
+- **A query run from another folder no longer wipes the graph.** `trail ask`
+  pointed at a graph from outside its repo used to rebuild that graph from
+  the wrong files, often down to 0 nodes. The graph now remembers the folder
+  it was built for, answers from the existing graph when a query comes from
+  elsewhere, and says which folder to pass to refresh it. A refresh that
+  still empties a graph now says so. The first query after upgrading
+  rebuilds the graph once (#443).
+- **A killed hook no longer holds up queries for five minutes.** When a
+  hook is killed mid-rebuild, its sync lock is now taken over after 30
+  seconds instead of five minutes, so the next query rebuilds rather than
+  waiting and answering from a stale graph. The 30 seconds cover the
+  moment the Stop hook hands its lock to the background sync (#861).
 
 ## 0.30.5
 
