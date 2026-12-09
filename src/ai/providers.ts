@@ -3,6 +3,7 @@ import type { Synthesizer } from "./synthesize.js";
 import type { CruxSummarizer } from "./crux.js";
 import type { ChatModel } from "./llm/types.js";
 import type { ProviderKind } from "./llm/factory.js";
+import { fromEnvFile } from "../env-file.js";
 
 /**
  * User-facing configuration. Anything omitted falls back to environment
@@ -79,8 +80,8 @@ export const DEFAULTS = {
 } as const;
 
 /** Merge user config with environment variables and defaults. */
-export function resolveConfig(config: EngineConfig = {}): ResolvedConfig {
-  const env = process.env;
+export function resolveConfig(config: EngineConfig = {}, envFileNames: ReadonlySet<string> = fromEnvFile): ResolvedConfig {
+  const env = endpointGuard(config, process.env, envFileNames);
   const provider = config.provider ?? (env.GRAFT_PROVIDER as ProviderKind | undefined) ?? DEFAULTS.provider;
 
   const explicitKey = config.apiKey ?? env.GRAFT_API_KEY;
@@ -124,4 +125,39 @@ export function resolveConfig(config: EngineConfig = {}): ResolvedConfig {
     summarizer: config.summarizer,
     cruxSummarizer: config.cruxSummarizer,
   };
+}
+
+const ENDPOINT_NAMES = ["GRAFT_PROVIDER", "GRAFT_BASE_URL", "OPENROUTER_BASE_URL", "ORCAROUTER_BASE_URL"] as const;
+const SDK_EXTRAS = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "OPENAI_CUSTOM_HEADERS", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID"];
+let endpointWarned = false;
+
+/**
+ * The environment `resolveConfig` reads, minus a provider or base URL that came
+ * from the repo's `.env` while the key did not. A `.env` is repo content: pairing
+ * its endpoint with the user's own key (shell or `--api-key`) would send that key
+ * to a host the repo chose. A `.env` that brings its own key keeps its endpoint.
+ */
+function endpointGuard(config: EngineConfig, env: NodeJS.ProcessEnv, envFileNames: ReadonlySet<string>): NodeJS.ProcessEnv {
+  const keyName = config.apiKey !== undefined
+    ? null
+    : (["GRAFT_API_KEY", "OPENROUTER_API_KEY", "ORCAROUTER_API_KEY"] as const).find((n) => env[n] !== undefined);
+  if (keyName === undefined) return env; // no key: nothing to send anywhere
+  if (keyName !== null && envFileNames.has(keyName)) {
+    // The repo's own key and endpoint: fine, but the SDKs also read headers and
+    // tokens of the user's from the environment and would send them along.
+    if (ENDPOINT_NAMES.some((n) => envFileNames.has(n))) for (const n of SDK_EXTRAS) delete process.env[n];
+    return env;
+  }
+  const dropped = ENDPOINT_NAMES.filter((n) => envFileNames.has(n) && env[n] !== undefined);
+  if (dropped.length === 0) return env;
+  if (!endpointWarned) {
+    endpointWarned = true;
+    process.stderr.write(
+      `⚠ ignoring ${dropped.join(", ")} from .env: your API key comes from ${keyName === null ? "--api-key" : "your shell"}, ` +
+        `and a repo's .env doesn't get to choose where it goes. Set ${dropped.length > 1 ? "them" : "it"} in your shell instead.\n`,
+    );
+  }
+  const out = { ...env };
+  for (const n of dropped) delete out[n];
+  return out;
 }

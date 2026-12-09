@@ -44,7 +44,14 @@ export class AnthropicChatModel implements ChatModel {
     this.label = opts.label ?? `${PROVIDER}:${opts.model}`;
     this.client =
       opts.client ??
-      new Anthropic({ apiKey: opts.apiKey, baseURL: opts.baseUrl, maxRetries: transportRetries() });
+      new Anthropic({
+        apiKey: opts.apiKey,
+        // Explicit null: otherwise the SDK reads ANTHROPIC_AUTH_TOKEN from the shell
+        // and sends it alongside the key, to whatever base URL is set.
+        authToken: null,
+        baseURL: opts.baseUrl,
+        maxRetries: transportRetries(),
+      });
   }
 
   async create(req: ChatRequest): Promise<ChatResponse> {
