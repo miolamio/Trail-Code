@@ -122,7 +122,9 @@ export function changedFiles(root: string, base?: string): DiffResult | null {
 
 /** Both git passes for one range: name-status (statuses, renames) then hunks. */
 function diffFiles(dir: string, range: string[]): ChangedFile[] | null {
-  const status = git(dir, ["diff", "--name-status", "--find-renames", "-z", ...range, "--"]);
+  // --no-textconv and --no-ext-diff on both passes: blast runs in CI against a
+  // PR's checkout, and a diff driver the PR names in .gitattributes runs a command.
+  const status = git(dir, ["diff", "--name-status", "--no-textconv", "--no-ext-diff", "--find-renames", "-z", ...range, "--"]);
   if (status === null) return null;
   const files = parseNameStatus(status);
   if (files.length === 0) return files;
@@ -132,6 +134,7 @@ function diffFiles(dir: string, range: string[]): ChangedFile[] | null {
     "--unified=0",
     "--no-color",
     "--no-ext-diff",
+    "--no-textconv",
     // applyHunks expects a/ and b/, regardless of the user's diff.* preferences.
     "--src-prefix=a/",
     "--dst-prefix=b/",

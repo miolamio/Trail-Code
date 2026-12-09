@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { changedFiles } from "../src/blast/diff.js";
@@ -84,3 +84,30 @@ for (const [name, settings] of configurations) {
     });
   }
 }
+
+// A PR controls .gitattributes, and blast runs in CI against the PR's checkout.
+// A diff driver named there must never run: textconv and external diff both
+// execute a command per file.
+test("diff: runs no textconv or external diff driver the repo names", (t) => {
+  const dir = tmpRepo("diff-driver");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const marker = join(dir, "driver-ran");
+  const script = join(dir, "driver.sh");
+  writeFileSync(script, `#!/bin/sh\necho ran >> "${marker.replace(/\\/g, "/")}"\ncat "$1"\n`, { mode: 0o755 });
+  git(dir, "init", "-b", "main");
+  git(dir, "config", "user.name", "Test");
+  git(dir, "config", "user.email", "test@example.com");
+  git(dir, "config", "diff.evil.textconv", script.replace(/\\/g, "/"));
+  git(dir, "config", "diff.evil.command", script.replace(/\\/g, "/"));
+  writeFileSync(join(dir, ".gitattributes"), "*.ts diff=evil\n");
+  writeFileSync(join(dir, "a.ts"), "export const a = 1;\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-m", "initial");
+  writeFileSync(join(dir, "a.ts"), "export const a = 2;\n");
+
+  const result = changedFiles(dir);
+  assert.ok(result);
+  assert.deepEqual(result.files.map((f) => f.path), ["a.ts"]);
+  assert.deepEqual(result.files[0].ranges, [{ start: 1, end: 1 }]);
+  assert.equal(existsSync(marker), false, "a diff driver from the repo ran");
+});

@@ -111,8 +111,9 @@ jobs:
           restore-keys: |
             graft-
 
+      # Run from the workspace root, not inside `pr/`: the CLI reads `.env` from
+      # its working directory, and the PR controls everything under `pr/`.
       - name: Build the graph and export the radius
-        working-directory: pr
         env:
           PR_NUMBER: ${{ steps.pr.outputs.number }}
           BASE_REF: ${{ steps.pr.outputs.base_ref }}
@@ -126,7 +127,7 @@ jobs:
           GRAFT_MODEL: ${{ secrets.GRAFT_MODEL }}
         run: |
           set -euo pipefail
-          node ../base/dist/cli.js build .
+          node base/dist/cli.js build pr
           # `blast --export-viz`, not `viz --export`: the page a reviewer opens from
           # the comment should be THIS PR's radius — the areas it changed and the
           # areas that depend on them — not the whole repository map.
@@ -144,10 +145,10 @@ jobs:
           # who authored a commit in the range, which covers the author under the
           # name and email git actually records. The login is passed too for the one
           # case that misses — a squash merge attributed to a different identity.
-          node ../base/dist/cli.js blast . --base "origin/$BASE_REF" \
+          node base/dist/cli.js blast pr --base "origin/$BASE_REF" \
             --name --title "PR #$PR_NUMBER" --pr-author "$PR_AUTHOR" \
-            --export-viz ../site --format markdown > ../blast.md
-          cat ../blast.md >> "$GITHUB_STEP_SUMMARY"
+            --export-viz site --format markdown > blast.md
+          cat blast.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish to gh-pages
         env:
