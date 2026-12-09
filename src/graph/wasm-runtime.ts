@@ -34,6 +34,7 @@ export function webTreeSitter(): Promise<WebTreeSitter> {
 export interface DepthWasmParser {
   setLanguage(language: unknown): void;
   parse(input: (index: number) => string): { rootNode: unknown; delete(): void } | null;
+  delete(): void;
 }
 interface DepthParserClass {
   init(): Promise<void>;
