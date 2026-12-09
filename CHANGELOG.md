@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **`trail grep` and `trail callers` mark test files, and can leave them
+  out.** Results from test files now carry a `[test]` label and come after
+  the production code, so default output looks different. `--no-tests`
+  drops them, and files it leaves out don't count as searched (#862).
+
 ## 0.30.5
 
 - **`trail share-session` says what to type, and lets you leave folders

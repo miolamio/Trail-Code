@@ -32,6 +32,9 @@ export const ENV_FILE_NAMES: readonly string[] = [
   "GRAFT_BASE_URL",
   "OPENROUTER_BASE_URL",
   "ORCAROUTER_BASE_URL",
+  // A fixed enum, like the model choice. GRAFT_LLM_EXTRA_BODY is shell only: it
+  // can set any request field on calls made with the user's key.
+  "GRAFT_REASONING_EFFORT",
   // Opt-outs: each only turns something off.
   "GRAFT_NO_GITIGNORE",
   "GRAFT_NO_IGNORE",
