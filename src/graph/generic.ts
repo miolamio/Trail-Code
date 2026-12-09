@@ -288,7 +288,12 @@ export function parseWasm(language: unknown, source: string): WasmTree | null {
   let parser = parsersByLanguage.get(language);
   if (!parser) {
     const p = new tsMod.Parser();
-    p.setLanguage(language as never);
+    try {
+      p.setLanguage(language as never);
+    } catch (err) {
+      try { p.delete(); } catch { /* runtime gone */ }
+      throw err;
+    }
     parser = p;
     parsersByLanguage.set(language, parser);
   }

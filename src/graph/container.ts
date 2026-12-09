@@ -24,7 +24,7 @@
  * fixtures whose true line numbers are known.
  */
 import { extractFile, mintId, type ExtractResult, type Language, type RawEdge } from "./extract.js";
-import { extractGeneric, fallbackLangOf, loadWasmLanguage, parseWasm, type TsNode, type WasmTree } from "./generic.js";
+import { extractGeneric, fallbackLangOf, loadWasmLanguage, parseWasm, wasmRuntimePoisoned, type TsNode, type WasmTree } from "./generic.js";
 import { depthReady, warmDepthGrammars } from "./depth-parser.js";
 import { contentHash } from "../util/id.js";
 import type { NodeV1 } from "./types.js";
@@ -247,7 +247,11 @@ export function extractContainer(rel: string, source: string, lang: ContainerLan
           inner = depthReady(lang.inner)
             ? extractFile(rel, script, lang.inner)
             : extractGeneric(rel, script, fallbackLangOf(lang.inner).name);
-        } catch {
+        } catch (err) {
+          // The breadth stand-in shares this file's WASM runtime. If the block
+          // aborted it, the wrapper tree is dead too and the file has to fail,
+          // not be cached as a clean file with this block's symbols missing.
+          if (wasmRuntimePoisoned()) throw err;
           continue; // one bad block, not a bad build
         }
 
@@ -283,8 +287,9 @@ export function extractContainer(rel: string, source: string, lang: ContainerLan
       }
     }
   } finally {
-    // The wrapper tree is a WASM-heap object; nothing frees it but this.
-    tree?.delete();
+    // The wrapper tree is a WASM-heap object; nothing frees it but this. A
+    // delete() that throws means the runtime is gone: keep the real error.
+    try { tree?.delete(); } catch { /* nothing left to free */ }
   }
 
   // Built last so it can carry the residual, but unshifted first so the file node
