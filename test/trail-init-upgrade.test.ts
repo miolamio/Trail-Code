@@ -24,7 +24,7 @@ const OURS = /(graft|trail)-hooks\.cjs|\/\.trail\/hook\.cjs/;
 function ours(hooks: Record<string, Array<{ matcher?: string; hooks: Array<{ command: string; timeout: number }> }>> = {}): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const [event, groups] of Object.entries(hooks))
-    for (const g of groups) for (const h of g.hooks) if (OURS.test(h.command)) (out[event] ??= []).push(`${g.matcher ?? ""}:${/" (\S+)/.exec(h.command)?.[1]}`);
+    for (const g of groups) for (const h of g.hooks) if (OURS.test(h.command)) (out[event] ??= []).push(`${g.matcher ?? ""}:${[...h.command.matchAll(/" (\S+)/g)].at(-1)?.[1]}`);
   return out;
 }
 const read = (p: string) => JSON.parse(readFileSync(p, "utf8"));
