@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { entersSaveGate, preBashSkills, SAVE_GATE, SKILLS_ADD, canAskHere } from '../src/claude/pre-bash-skills.js';
+import { entersSaveGate, preBashSkills, runsTrailSkillsGate, SAVE_GATE, SKILLS_ADD, canAskHere } from '../src/claude/pre-bash-skills.js';
 import { gateFilePathFast } from '../src/claude/pre-bash.js';
 import { postBashSkills } from '../src/claude/post-bash.js';
 import { SAVE_GATE_RE, SKILLS_ADD_RE } from '../src/skills/save-parse.js';
@@ -153,7 +153,16 @@ test('the save gate still enters for wrappers and unquoted heredocs, and stays o
     "git commit -F - <<'EOF'\n$(trail skills add x) and `trail skills add y`\nEOF",
     'cat <<"EOF"\n$(trail skills add x)\nEOF',
     'git status',
+    // the words past the verb stay inside one quoted argument: data, not a run
+    'git commit -m "docs: explain trail skills add x"',
+    'echo "please run trail skills add x first"',
   ]) assert.equal(entersSaveGate(cmd), false, cmd);
+  for (const cmd of ['"trail" skills add x', "tr'ail' 'skills' add x", 'env FOO=1 trail skills "add" x']) {
+    assert.equal(runsTrailSkillsGate(cmd), true, cmd);
+  }
+  for (const cmd of ['git commit -m "docs: explain trail skills add x"', 'echo "please run trail skills add x first"']) {
+    assert.equal(runsTrailSkillsGate(cmd), false, cmd);
+  }
 });
 
 test('a wrapped or heredoc-expanded save still reaches the save gate end to end', async () => {

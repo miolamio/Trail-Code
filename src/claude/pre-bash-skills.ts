@@ -30,7 +30,7 @@
  * Anything thrown lets the command through: a hook that can wedge every
  * shell command is worse than none.
  */
-import { bareCommand, normalizeCommand, programOf, quotedDataOnly, simpleCommands, stepMatches } from '../trace/shell.js';
+import { commandWords, normalizeCommand, programOf, quotedDataOnly, simpleCommands, stepMatches } from '../trace/shell.js';
 import { markAsked, markHanded, readGateFile, skillsOnFast, trailHomeFast, type GateFile, type GateGroup } from '../trace/gate-file.js';
 import { agentGuard, gatedAnywhere, gatedKind, gatedWhat, shellWords } from '../skills/risk.js';
 import { hostFacts, isTestHome, labInteractive } from '../skills/host-facts.js';
@@ -47,12 +47,12 @@ export const SAVE_GATE = /\bskills\s+(?:add|lesson|update)\b/;
 /** The gate verbs, as a subcommand of the CLI. */
 const GATE_SUBS = /^(?:add|lesson|update)$/;
 /** Issue #832: does the command RUN `trail skills add|lesson|update` — some simple command's program (wrappers
- *  gone, via `bareCommand`, the same parser the agent guard trusts) is the trail CLI and its subcommand is
+ *  gone and each word dequoted, via `commandWords`, the parser the agent guard trusts) is the trail CLI and its subcommand is
  *  `skills` + a gate verb? Quoted data that merely names the words (a commit message, a heredoc, another tool's
  *  CLI) never fires the gate. */
 export function runsTrailSkillsGate(cmd: string): boolean {
   return simpleCommands(cmd).some((simple) => {
-    const w = bareCommand(simple).split(' ').filter(Boolean);
+    const w = commandWords(simple);
     for (let i = 0; i < w.length; i++) {
       const cli = /(?:^|\/)(?:trail|graft)(?:-dev)?$/.test(w[i]!)
         || (w[i] === 'npx' && /@(?:nanonets\/graft|trailhq\/trail-code)$/.test(w[i + 1] ?? ''));

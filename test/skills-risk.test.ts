@@ -269,3 +269,31 @@ test('a skills switch in an unquoted heredoc body under git, echo or cat is the 
   ]) assert.equal(agentGuard(cmd)?.hit, 'skills-on', cmd);
   assert.equal(agentGuard(`git commit -F - <<'EOF'\n$(${on})\nEOF`), null);
 });
+
+// TRL-20 review: a git flag that runs a program, however it is spelled, makes the quoted words a run.
+test('git grep and log run flags bundled, partly quoted or abbreviated make the switch a run', () => {
+  const on = ['trail', 'skills', 'on'].join(' ');
+  for (const cmd of [
+    `git grep -O'${on}' foo`,
+    `git grep -lO'${on}' foo`,
+    `git grep --open='${on}' foo`,
+    `git grep --op='${on}' foo`,
+    `git grep "-"O'${on}' foo`,
+    `git log --ext-dif -S '${on}'`,
+    `git log --text -S '${on}'`,
+    `git log --textconv -S '${on}'`,
+  ]) assert.equal(agentGuard(cmd)?.hit, 'skills-on', cmd);
+  for (const cmd of [`git log -S '${on}' --oneline`, `git grep -n '${on}' src`]) assert.equal(agentGuard(cmd), null, cmd);
+});
+
+// TRL-20 review: a quoted name as a redirect target or source is a file written, copied or read into one.
+test('a hook script behind a quoted redirect is still the run', () => {
+  for (const cmd of [
+    "echo x > '.claude/helpers/trail-hooks.cjs'",
+    "printf '' > '.claude/helpers/trail-hooks.cjs'",
+    'cat > "$HOME/.claude/helpers/trail-hooks.cjs" <<\'EOF\'\nmodule.exports = 1;\nEOF',
+    "cat > 'node_modules/@nanonets/graft/dist/claude/pre-bash.js' <<'EOF'\nmodule.exports = 1;\nEOF",
+    "cat '.claude/helpers/trail-hooks.cjs' > /tmp/copy.cjs",
+    "tr a b < '.claude/helpers/trail-hooks.cjs' > /tmp/c.cjs",
+  ]) assert.equal(agentGuard(cmd)?.hit, 'hook-script', cmd);
+});
