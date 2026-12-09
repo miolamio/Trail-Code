@@ -282,6 +282,11 @@ test('git grep and log run flags bundled, partly quoted or abbreviated make the 
     `git log --ext-dif -S '${on}'`,
     `git log --text -S '${on}'`,
     `git log --textconv -S '${on}'`,
+    `git grep -3O'${on}' foo`,
+    `ag --pager '${on}' x`,
+    `echo "\${ ${on}; }"`,
+    `cat =(${on})`,
+    `echo *(e:'${on}':)`,
   ]) assert.equal(agentGuard(cmd)?.hit, 'skills-on', cmd);
   for (const cmd of [`git log -S '${on}' --oneline`, `git grep -n '${on}' src`]) assert.equal(agentGuard(cmd), null, cmd);
 });
@@ -295,5 +300,11 @@ test('a hook script behind a quoted redirect is still the run', () => {
     "cat > 'node_modules/@nanonets/graft/dist/claude/pre-bash.js' <<'EOF'\nmodule.exports = 1;\nEOF",
     "cat '.claude/helpers/trail-hooks.cjs' > /tmp/copy.cjs",
     "tr a b < '.claude/helpers/trail-hooks.cjs' > /tmp/c.cjs",
+    // a bash 5.3 funsub runs its command, inside double quotes too
+    "echo \"${ node '.claude/helpers/trail-hooks.cjs' stop; }\"",
+    "echo ${ node '.claude/helpers/trail-hooks.cjs' stop; }",
+    // git --output writes the named file
+    "git log -1 --format='format:x' --output=.claude/helpers/trail-hooks.cjs",
+    "git log -1 --format='format:x' --output='.claude/helpers/trail-hooks.cjs'",
   ]) assert.equal(agentGuard(cmd)?.hit, 'hook-script', cmd);
 });

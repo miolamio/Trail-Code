@@ -145,6 +145,12 @@ test('the save gate still enters for wrappers and unquoted heredocs, and stays o
     "awk -f - <<'EOF'\nBEGIN { system(\"trail skills add x\") }\nEOF",
     "env -S 'trail skills add x' echo",
     "git grep -lO'trail skills add x' foo",
+    // bash 5.3 funsubs and zsh's process and glob forms run a command
+    "echo \"${ sh -c 'trail skills add x'; }\"",
+    "echo ${ sh -c 'trail skills add x'; }",
+    "echo \"${| sh -c 'trail skills add x'; }\"",
+    "cat =(sh -c 'trail skills add x')",
+    "echo *(e:'trail skills add x':)",
   ]) assert.equal(entersSaveGate(cmd), true, cmd);
   for (const cmd of [
     `echo "the other tool's command is: npx skills update"`,

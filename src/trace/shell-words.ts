@@ -259,6 +259,7 @@ const AWK_RUNS = /system|getline|\||@load/;
 /** Flags that run a program, matched on the dequoted word (`"-"v` is `-v`). git's are `gitRunsFlag`. */
 const RUNS_FLAG: Record<string, RegExp> = {
   rg: /^--(?:pre|hostname-bin)/,
+  ag: /^--pager/,
   sort: /^--co/,
   printf: /^-v/,
 };
@@ -267,12 +268,12 @@ const dequote = (x: string) => x.replace(/\\\n|["'\\]/g, '');
 /** `word` (before any `=`) is `full` or an abbreviation of it at least `min` characters long, as git's option parser takes it. */
 const abbrevOf = (word: string, full: string, min: number) => word.length >= min && full.startsWith(word);
 /**
- * A git flag that starts a program: `-O<pager>` alone, bundled (`-lO…`) or partly quoted (`"-"O…`), and
+ * A git flag that starts a program or writes a file (`--output=<file>`, `--ou…`): `-O<pager>` alone, bundled (`-lO…`) or partly quoted (`"-"O…`), and
  * `--open-files-in-pager`, `--ext-diff`, `--textconv` written out or abbreviated (`--op`, `--ext`, `--text`; `--text` is also git's own flag, read as the run to be safe).
  */
 export function gitRunsFlag(word: string): boolean {
   const d = dequote(word).split('=')[0]!;
-  return /^-[a-zA-Z]*O/.test(d) || abbrevOf(d, '--open-files-in-pager', 4) || abbrevOf(d, '--ext-diff', 5) || abbrevOf(d, '--textconv', 6);
+  return /^-[a-zA-Z0-9]*O/.test(d) || /^--ou/.test(d) || abbrevOf(d, '--open-files-in-pager', 4) || abbrevOf(d, '--ext-diff', 5) || abbrevOf(d, '--textconv', 6);
 }
 /** A program's flag that starts another program. */
 const runsFlag = (prog: string, w: string[]) =>
@@ -311,7 +312,33 @@ function withoutCatHeredocs(head: string): string | null {
     out += `${head.slice(i, j)}""`;
     i = end + close[0].length;
   }
-  return /`/.test(out) || hasProcessSubstitution(out) ? null : out;
+  if (/`/.test(out) || hasProcessSubstitution(out)) return null;
+  // Any unquoted `(`: zsh's `=(cmd)` and glob qualifiers (`*(e:cmd:)`), a function, a subshell the scan didn't open.
+  if (/\(/.test(unquotedText(out))) return null;
+  // `${ cmd; }` and `${| cmd; }` (bash 5.3 runs cmd, inside double quotes too), zsh's `${(e)…}` flags, `${x@P}`.
+  if (/\$\{[\s|(]|\$\{[^}]*@P/.test(outsideSingleQuotes(out))) return null;
+  return out;
+}
+
+/** `text` with its single-quoted and `$'…'` parts blanked; double-quoted text kept, since the shell expands it. One pass. */
+function outsideSingleQuotes(text: string): string {
+  let out = '';
+  let dq = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === '\\') { out += text.slice(i, i + 2); i++; continue; }
+    if (c === '"') { dq = !dq; out += c; continue; }
+    if (!dq && c === "'") { const j = text.indexOf("'", i + 1); out += "''"; i = j < 0 ? text.length : j; continue; }
+    if (!dq && c === '$' && text[i + 1] === "'") {
+      let j = i + 2;
+      while (j < text.length && text[j] !== "'") j += text[j] === '\\' ? 2 : 1;
+      out += "''";
+      i = j;
+      continue;
+    }
+    out += c;
+  }
+  return out;
 }
 
 /** `head` with its quoted text ('…', "…", $'…') blanked: the words the shell splits on its own. One pass. */
@@ -383,7 +410,7 @@ export function quotedDataOnly<T>(cmd: string, hitOf: (text: string) => T | null
     if (/[<>]/.test(unquotedText(plain).replace(/<<-?/g, ''))) return false;
     const d = w.map(dequote);
     if (runsFlag(prog, w)) return false;
-    if (prog === 'git' && (!/^(?:commit|log)$/.test(d[1] ?? '') || d.some((x) => abbrevOf(x.split('=')[0]!, '--output', 4)))) return false;
+    if (prog === 'git' && !/^(?:commit|log)$/.test(d[1] ?? '')) return false;
     if (hitOf(unquotedText(plain)) !== null) return false;
   }
   // Each opener owns one body the scanner gave a segment, except one inside a `$(cat <<'EOF' …)`.
