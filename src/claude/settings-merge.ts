@@ -1,3 +1,5 @@
+import { isGraftEntry, isShareSyncEntry } from '../hosts/config-write.js';
+
 type Json = Record<string, any>;
 
 const slCmd = (name: 'graft' | 'trail' = 'graft') => `node "\${CLAUDE_PROJECT_DIR:-.}/.claude/helpers/${name}-statusline.cjs"`;
@@ -123,16 +125,43 @@ function hookBlocks(command: (arg: string) => string): Record<string, Json[]> {
 // Match the generated invocation, including old forms without a fail-open suffix.
 // A person's wrapper, another handler type, or a matcher mentioning a shim is not ours.
 const SHIM_COMMAND = /^\s*node\s+(?:"([^"\r\n]+)"|([^\s"']+))\s+([a-z][\w-]*)(?:\s+\|\|\s+exit\s+0)?\s*$/;
+// The SessionEnd form (see runHookShim): an inline loader that skips a shim the worktree lost.
+const LOADER_COMMAND = /^\s*node\s+--input-type=commonjs\s+-e\s+"[^"\r\n]*"\s+--\s+"([^"\r\n]+)"\s+([a-z][\w-]*)(?:\s+\|\|\s+exit\s+0)?\s*$/;
 const HOOK_SHIM = /(?:^|[/\\])(?:(?:graft|trail)-hooks\.cjs|\.trail[/\\]hook\.cjs)$/;
+
+/** The shim and event of a hook command in a shape trail writes, or null. */
+function ourInvocation(command: string): { shim: string; event: string } | null {
+  const plain = SHIM_COMMAND.exec(command);
+  if (plain) return { shim: (plain[1] ?? plain[2])!, event: plain[3]! };
+  const loader = LOADER_COMMAND.exec(command);
+  return loader ? { shim: loader[1]!, event: loader[2]! } : null;
+}
+
+// A handler with no `type` is a command handler too: hand-written and older entries leave it out.
+const isCommand = (hook: Json): boolean => (hook?.type === 'command' || hook?.type === undefined) && typeof hook?.command === 'string';
+
+/**
+ * A group an older trail or graft wrote whole: every handler is a command that
+ * names a hook shim, in a shape the strict match above may not know (a
+ * redirect, another suffix, a hand-edited copy). The old whole-group check
+ * (`isGraftEntry`) still recognises these, so an upgrade replaces them instead
+ * of stacking the new handler beside them. A group with anything else in it
+ * gets only the strict per-handler match, so a teammate's handler survives.
+ */
+function legacyOurGroup(hooks: Json[]): boolean {
+  return hooks.length > 0 && hooks.every((hook) => isCommand(hook) && isGraftEntry(hook));
+}
 
 function withoutOurHandlers(prior: Json[], keepShareSync = false): Json[] {
   return prior.flatMap((entry) => {
     if (!Array.isArray(entry?.hooks)) return [entry];
+    const legacy = legacyOurGroup(entry.hooks);
     const hooks = entry.hooks.filter((hook: Json) => {
-      if (hook?.type !== 'command' || typeof hook.command !== 'string') return true;
-      const match = SHIM_COMMAND.exec(hook.command);
-      if (!match || !HOOK_SHIM.test((match[1] ?? match[2])!)) return true;
-      return keepShareSync && match[3] === 'share-sync';
+      if (!isCommand(hook)) return true;
+      const ours = ourInvocation(hook.command);
+      if (ours && HOOK_SHIM.test(ours.shim)) return keepShareSync && ours.event === 'share-sync';
+      if (legacy) return keepShareSync && isShareSyncEntry({ hooks: [hook] });
+      return true;
     });
     if (hooks.length === entry.hooks.length) return [entry];
     return hooks.length ? [{ ...entry, hooks }] : [];

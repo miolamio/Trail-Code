@@ -6,6 +6,12 @@
   out.** Results from test files now carry a `[test]` label and come after
   the production code, so default output looks different. `--no-tests`
   drops them, and files it leaves out don't count as searched (#862).
+- **Your own Claude Code hooks survive when they share a group with
+  trail's.** `trail init`, upkeep and uninstall used to drop a whole hook
+  group in `.claude/settings.json` if one command in it was trail's, taking
+  a teammate's command with it. Now only trail's own commands are replaced.
+  Older trail and graft entries are still recognised and replaced, so an
+  upgrade doesn't leave a second copy (#873).
 
 ## 0.30.5
 

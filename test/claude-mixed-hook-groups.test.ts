@@ -36,3 +36,47 @@ test('project, local and uninstall rewrites keep the same foreign handlers', () 
   assert.deepEqual(mergeTrailLocal(settings).merged.hooks.SessionStart, [foreign]);
   assert.deepEqual(withoutOurs(settings).hooks.SessionStart, [foreign]);
 });
+
+test('a team handler added to a group Trail wrote survives install and uninstall', () => {
+  const installed = mergeGraftSettings({}).merged;
+  const ours = installed.hooks.SessionStart[0];
+  // A teammate adds their command to the group trail wrote.
+  const shared = { ...installed, hooks: { ...installed.hooks, SessionStart: [{ ...ours, hooks: [...ours.hooks, teamCommand] }] } };
+  const reinstalled = mergeGraftSettings(shared).merged;
+  assert.deepEqual(reinstalled.hooks.SessionStart, [{ hooks: [teamCommand] }, ours]);
+  assert.deepEqual(mergeGraftSettings(reinstalled).merged, reinstalled);
+  assert.deepEqual(withoutOurs(shared).hooks, { SessionStart: [{ hooks: [teamCommand] }] });
+});
+
+test('legacy-shaped Trail entries are replaced, not duplicated', () => {
+  // Shapes the strict match does not read: a redirect appended by hand or by an
+  // old install, and a shell guard in front of the bare graft-era form. Each
+  // group holds nothing but our shim, so the old whole-group check claims it.
+  const redirected = { type: 'command', command: 'node "${CLAUDE_PROJECT_DIR:-.}/.claude/helpers/graft-hooks.cjs" session-start 2>/dev/null', timeout: 8000 };
+  const guarded = { type: 'command', command: 'test -f .claude/helpers/graft-hooks.cjs && node .claude/helpers/graft-hooks.cjs stop', timeout: 8000 };
+  const team = { matcher: 'startup', hooks: [teamCommand] };
+  const settings = { hooks: { SessionStart: [{ hooks: [redirected] }, team], Stop: [{ hooks: [guarded] }] } };
+  const merged = mergeGraftSettings(settings).merged;
+  assert.equal(merged.hooks.SessionStart.length, 2);
+  assert.deepEqual(merged.hooks.SessionStart[0], team);
+  assert.equal(merged.hooks.Stop.length, 1);
+  assert.match(merged.hooks.Stop[0].hooks[0].command, /graft-hooks\.cjs" stop \|\| exit 0$/);
+  assert.deepEqual(withoutOurs(settings).hooks, { SessionStart: [team] });
+
+  // The user-level refresh replaces them too, and keeps share-sync in any shape.
+  const legacyShare = { type: 'command', command: 'node "/h/.claude/helpers/graft-hooks.cjs" share-sync || exit 0 # legacy', timeout: 10 };
+  const global = mergeGraftHooks({ hooks: { SessionStart: [{ hooks: [redirected, legacyShare] }] } }, '/h/.claude/helpers').merged;
+  assert.deepEqual(global.hooks.SessionStart[0], { hooks: [legacyShare] });
+  assert.equal(global.hooks.SessionStart.length, 2);
+});
+
+test('the SessionEnd loader form is ours even beside a team handler', () => {
+  const installed = mergeGraftSettings({}).merged;
+  const ours = installed.hooks.SessionEnd[0];
+  assert.match(ours.hooks[0].command, /--input-type=commonjs/);
+  const mixed = { ...installed, hooks: { ...installed.hooks, SessionEnd: [{ ...ours, hooks: [...ours.hooks, teamCommand] }] } };
+  const refreshed = mergeGraftSettings(mixed).merged;
+  assert.deepEqual(refreshed.hooks.SessionEnd, [{ hooks: [teamCommand] }, ours]);
+  assert.deepEqual(mergeGraftSettings(refreshed).merged, refreshed);
+  assert.deepEqual(withoutOurs(mixed).hooks, { SessionEnd: [{ hooks: [teamCommand] }] });
+});
