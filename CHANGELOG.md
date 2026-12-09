@@ -13,6 +13,12 @@
   clone to get the machine-wide wiring. Worktrees of a repo that was set up,
   and checkouts whose `graft/` folder was deleted, keep refreshing it as
   before (#878).
+- **Your own Claude Code hooks survive when they share a group with
+  trail's.** `trail init`, upkeep and uninstall used to drop a whole hook
+  group in `.claude/settings.json` if one command in it was trail's, taking
+  a teammate's command with it. Now only trail's own commands are replaced.
+  Older trail and graft entries are still recognised and replaced, so an
+  upgrade doesn't leave a second copy (#873).
 - **A query run from another folder no longer wipes the graph.** `trail ask`
   pointed at a graph from outside its repo used to rebuild that graph from
   the wrong files, often down to 0 nodes. The graph now remembers the folder
@@ -20,6 +26,11 @@
   elsewhere, and says which folder to pass to refresh it. A refresh that
   still empties a graph now says so. The first query after upgrading
   rebuilds the graph once (#443).
+- **A background sync that keeps failing no longer rebuilds every turn.**
+  When the end-of-turn rebuild fails or times out, the hooks now wait
+  before trying again: one minute, then doubling up to 15 minutes, and a
+  sync that works resets the wait. The statusline shows why the last sync
+  failed (#503).
 - **A killed hook no longer holds up queries for five minutes.** When a
   hook is killed mid-rebuild, its sync lock is now taken over after 30
   seconds instead of five minutes, so the next query rebuilds rather than

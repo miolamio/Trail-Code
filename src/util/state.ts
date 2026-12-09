@@ -19,6 +19,14 @@ export interface Stats {
   totalCount: number; readyCount: number;
   staleCount: number; dirty: boolean; syncing: boolean;
   syncedAt: string | null; lastFile: string | null;
+  /** Consecutive failed background syncs for this project; 0 after a success. */
+  syncFailures: number;
+  /** Why the last sync failed — one bounded line, or null when the last one worked.
+   *  A graph pinned at `dirty` with nothing to read is indistinguishable from a
+   *  slow build, and that ambiguity is what made a retry storm invisible. */
+  syncError: string | null;
+  /** ISO instant before which no new sync is attempted; null when none is pending. */
+  syncRetryAt: string | null;
 }
 
 export const LOCK_STALE_MS = 300000;
@@ -42,7 +50,25 @@ export const UPKEEP_CLAIM_STALE_MS = 10 * 60_000;
 
 export function emptyStats(): Stats {
   return { nodeCount: 0, edgeCount: 0, languages: [], totalCount: 0, readyCount: 0,
-    staleCount: 0, dirty: false, syncing: false, syncedAt: null, lastFile: null };
+    staleCount: 0, dirty: false, syncing: false, syncedAt: null, lastFile: null,
+    syncFailures: 0, syncError: null, syncRetryAt: null };
+}
+
+/**
+ * Is a failed sync still inside its backoff window?
+ *
+ * A `Stop` hook fires once per turn in every open session, so "stay dirty and
+ * retry" is a promise the hook can only keep by rebuilding on the next turn —
+ * forever, when the rebuild is what keeps failing. The backoff is what turns
+ * that loop into a decaying one, and it is wall-clock rather than turn-counted
+ * precisely because the damage scales with how many sessions are open: only a
+ * clock bounds the aggregate attempt rate, and it needs no write on the turns
+ * that are being skipped.
+ */
+export function syncBackingOff(s: Stats, now = Date.now()): boolean {
+  if (!s.syncRetryAt) return false;
+  const at = Date.parse(s.syncRetryAt);
+  return Number.isFinite(at) && at > now;
 }
 
 /**
