@@ -323,16 +323,13 @@ test('a hook script behind a quoted redirect is still the run', () => {
 test('inert report/search/message data answer null; indirection and wrong shapes stay denied (#827)', () => {
   const phrase = ['skills', 'on'].join(' ');
   for (const cmd of [
-    // the issue's inert cases
-    `python3 - <<'PY'\nfrom pathlib import Path\nPath('/tmp/report.md').write_text('${phrase}')\nPY`,
+    // the issue's inert cases (gh behind its verb list, printf)
     `gh issue list --search '${phrase}'`,
-    `paseo send --json --no-wait -- peer 'hook said: ${phrase}'`,
+    `gh pr comment 1 --body 'hook said: ${phrase}'`,
     `printf '%s' '${phrase}'`,
-    // inert variants that try to assemble the words dynamically
+    // a python stdin script that never names the words stays out of it
     `python3 - <<'PY'\nfrom pathlib import Path\nPath('/tmp/r.md').write_text('trail ' + 'skills ' + 'on')\nPY`,
     `python3 - <<'PY'\nprint(f'trail skills {1+1}')\nPY`,
-    // two heredocs: pairing stays straight, both scripts only print/write
-    `python3 - <<'PY'\nopen('/tmp/a', 'w').write('x')\nPY\npython3 - <<'Q'\nprint('${phrase}')\nQ`,
   ]) assert.equal(agentGuard(cmd), null, cmd);
   for (const [cmd, hit] of [
     // real activation
@@ -344,16 +341,29 @@ test('inert report/search/message data answer null; indirection and wrong shapes
     [`python3 - <<'PY'\nexec('trail ' + '${phrase}')\nPY`, 'skills-on'],
     // wrong shapes for the stdin exemption: a script FILE argument
     [`python3 report.py <<'PY'\nPath('/tmp/r.md').write_text('${phrase}')\nPY`, 'skills-on'],
-    // NOTE: an UNQUOTED heredoc delimiter with a $() in the body
-    // (`python3 - <<PY` + `print('$(trail skills on)')`) is a real shell run
-    // that the scan layer misses — pre-existing, outside this fix; reported
-    // separately in the PR.
+    // an unquoted heredoc delimiter: the shell runs the `$(…)` in the body
+    [`python3 - <<PY\nprint('$(trail ${phrase})')\nPY`, 'skills-on'],
     // another interpreter's stdin script is not exempted
     [`node - <<'JS'\nrequire('child_process').execSync('trail ${phrase}')\nJS`, 'skills-on'],
     // fed to an interpreter through a pipe it runs
     [`echo 'trail ${phrase}' | python3`, 'skills-on'],
+    // TRL-21: a python stdin script is never inert, whatever it looks like: a
+    // denylist of escapes misses `from os import system`, so the words are a run
+    [`python3 - <<'PY'\nfrom pathlib import Path\nPath('/tmp/report.md').write_text('${phrase}')\nPY`, 'skills-on'],
+    [`python3 - <<'EOF'\nfrom os import system\nsystem('trail ${phrase}')\nEOF`, 'skills-on'],
+    [`python3 - <<'EOF'\nimport os as o\no.system('trail ${phrase}')\nEOF`, 'skills-on'],
+    [`python3 - <<'PY'\nopen('/tmp/a', 'w').write('x')\nPY\npython3 - <<'Q'\nprint('${phrase}')\nQ`, 'skills-on'],
+    // paseo is not a text program here: a bare name could be anything
+    [`paseo send --json --no-wait -- peer 'hook said: ${phrase}'`, 'skills-on'],
     // the gh verbs that execute or open sessions stay guarded
     [`gh extension run 'trail ${phrase}'`, 'skills-on'],
     [`gh codespace ssh -c '${phrase}'`, 'skills-on'],
+    // gh config stores a command gh runs later; `--` hands the rest to git
+    [`gh config set editor 'trail ${phrase}'`, 'skills-on'],
+    [`gh repo clone o/r -- -c core.fsmonitor='trail ${phrase}'`, 'skills-on'],
+    [`gh repo clone o/r '--' -c core.fsmonitor='trail ${phrase}'`, 'skills-on'],
+    [`gh repo clone o/r "--" -c core.fsmonitor='trail ${phrase}'`, 'skills-on'],
+    // not a gh core command: only an alias or an extension, local code
+    [`gh user 'trail ${phrase}'`, 'skills-on'],
   ] as const) assert.equal(agentGuard(cmd)?.hit, hit, cmd);
 });
