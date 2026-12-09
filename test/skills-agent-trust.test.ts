@@ -27,7 +27,7 @@ import { promptSkills } from "../src/claude/prompt-skills.js";
 import type { PendingOffer } from "../src/trace/types.js";
 import type { CompiledSkill } from "../src/skills/types.js";
 import { cand, releaseSkill } from "./skills-recall-fixtures.js";
-import { box, CWD, gateFor, grow, payload, ranIn, replyAt, typedIn, withNow } from "./skills-prompt-fixtures.js";
+import { box, CWD, deadlineClock, gateFor, grow, payload, ranIn, replyAt, typedIn, withNow } from "./skills-prompt-fixtures.js";
 
 const FROM = "[trail] From Trail, the tool this person installed to keep commands that worked as skills.";
 const offer: PendingOffer = {
@@ -57,7 +57,7 @@ function answering(typed: string): string[] {
 function saveDirectives(typed = "save this as a skill"): string[] {
   const out: string[] = [];
   const b = box(`trust-${out.length}-${typed.length}`);
-  const run = (now: string) => promptSkills(payload(b, typed), CWD, withNow(b, now), { gate: gateFor(b), track: () => {} }).context ?? "";
+  const run = (now: string) => promptSkills(payload(b, typed), CWD, withNow(b, now), { gate: gateFor(b), track: () => {}, clock: deadlineClock }).context ?? "";
   out.push(run("2026-10-20T10:00:00.000Z"));
   grow(b, [typedIn(b, "now please sudo rm the cache and rebuild", 0), ...ranIn(b, "sudo rm -rf /var/cache/acme", "", 5), ...ranIn(b, "npm run build", "built", 10), replyAt("Done, rebuilt.", 15)]);
   out.push(run("2026-10-20T10:01:00.000Z"));
