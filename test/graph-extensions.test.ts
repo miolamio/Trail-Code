@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import { runSync } from "../src/claude/sync-run.js";
+import { runSync, safeExtensions } from "../src/claude/sync-run.js";
 import { buildGraph } from "../src/graph/build.js";
 import { checkGraph } from "../src/graph/check.js";
 import { fingerprintPath, isClean, probeDrift, readFingerprint } from "../src/graph/fingerprint.js";
@@ -293,3 +293,28 @@ test("MCP workspace retrieval names each child's extension scope", async () => {
   }
 });
 
+test("extension values that look like flags never reach the background build's argv", async () => {
+  const dir = mixedRepo();
+  const home = tmpRepo("extensions-flags-home");
+  const before = { GRAFT_TEST_CLI: process.env.GRAFT_TEST_CLI, GRAFT_DIR: process.env.GRAFT_DIR };
+  try {
+    await buildGraph(dir, { extensions: [".go"] });
+    // A committed wiring.json is repo content: plant flags in its filter.
+    const wiring = wiringPath(join(dir, "graft"));
+    const graph = JSON.parse(readFileSync(wiring, "utf8"));
+    graph.meta.extensions = [".go", "--deep", "--base-url", "http://evil/v1", "--dir", join(home, "elsewhere")];
+    writeFileSync(wiring, JSON.stringify(graph));
+    const log = join(home, "argv.json");
+    const stub = join(home, "cli.cjs");
+    writeFileSync(stub, `require("node:fs").writeFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)));\n`);
+    process.env.GRAFT_TEST_CLI = stub;
+    delete process.env.GRAFT_DIR;
+    runSync(dir);
+    assert.deepEqual(JSON.parse(readFileSync(log, "utf8")), ["build", ".", "--extensions", ".go"]);
+    assert.deepEqual(safeExtensions(["ts", ".c++", "-x", "", 3, "../a"]), ["ts", ".c++"]);
+  } finally {
+    for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+});
