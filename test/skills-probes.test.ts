@@ -50,7 +50,7 @@ test("git probes: clean tree, the on-branch probe, a ref that exists or not", ()
   assert.equal(r["git rev-parse --verify main"]?.ok, true);
   assert.equal(r["git rev-parse --verify nope"]?.ok, false);
   writeFileSync(join(b.repo, "x.txt"), "x");
-  r = byProbe(runProbes(skillWith("git status --porcelain"), b.repo, new Date(NOW.getTime() + 11 * 60_000), b.env));
+  r = allProbes(skillWith("git status --porcelain"), b.repo, new Date(NOW.getTime() + 11 * 60_000), b.env);
   assert.deepEqual(r["git status --porcelain"], {
     probe: "git status --porcelain", ok: false, why: "Uncommitted changes here", fix: "Tell the person; don't commit or stash for them.",
   });
