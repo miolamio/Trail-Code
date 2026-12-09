@@ -9,6 +9,12 @@
  * file, a file that is gone is gone, a link is never followed. It is written
  * at Stop and session start only (`write`), never on PostToolUseFailure (R34),
  * which reads it and parses what changed in memory.
+ *
+ * A file's times move in clock ticks (about 15.6 ms on Windows, a few ms on
+ * Linux), so an edit in the same tick as the stat that made an entry can
+ * leave the key as it was. Each entry keeps when it was made (`t`), and one
+ * whose file changed within RACY_MS of that is read again until a later
+ * write records it after the fact (git's "racily clean" rule).
  */
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,13 +26,15 @@ import { readJsonSafe, trailPath, writePrivate } from '../util/private-fs.js';
 /** What liveLessons and wallLessons read of a lesson learning. */
 export type IndexedLesson = Pick<Note, 'id' | 'kind' | 'status' | 'replaces' | 'applies' | 'wall' | 'src' | 'date' | 'path' | 'body'>;
 
-interface Entry { k: string; n: Omit<IndexedLesson, 'path'> | null }
+interface Entry { k: string; t?: number; n: Omit<IndexedLesson, 'path'> | null }
 interface IndexFile { v: 1; dirs: Record<string, { files: Record<string, Entry> }> }
 
 /** A learning file over this is never read (lessons.ts's cap). */
 export const LESSON_FILE_MAX = 4 * 1024;
 const MAX_DIRS = 64;
 const MAX_INDEX_BYTES = 4 * 1024 * 1024;
+/** Above any file-time tick: a file changed this close to its entry's stat may have changed after it. */
+export const RACY_MS = 50;
 
 export const lessonIndexPath = (env?: NodeJS.ProcessEnv): string => trailPath(env, 'state', 'lesson-index.json');
 
@@ -68,6 +76,7 @@ function readDir(dir: string, idx: IndexFile): { lessons: IndexedLesson[]; chang
   const files: Record<string, Entry> = {};
   let changed = !idx.dirs[dir];
   const lessons: IndexedLesson[] = [];
+  const now = Date.now();
   for (const name of names) {
     const path = join(dir, name);
     let st;
@@ -80,10 +89,12 @@ function readDir(dir: string, idx: IndexFile): { lessons: IndexedLesson[]; chang
     const k = keyOf(st);
     const prev = Object.prototype.hasOwnProperty.call(old, name) ? old[name] : undefined;
     let entry: Entry;
-    if (prev && prev.k === k && (prev.n === null || shaped(prev.n))) entry = prev;
+    // An entry from before `t` was kept has no stamp: trusted as before.
+    const racy = typeof prev?.t === 'number' && Math.max(st.mtimeMs, st.ctimeMs) >= prev.t - RACY_MS;
+    if (prev && prev.k === k && !racy && (prev.n === null || shaped(prev.n))) entry = prev;
     else {
       try {
-        entry = { k, n: parsed(path) };
+        entry = { k, t: now, n: parsed(path) };
       } catch {
         continue;
       }
