@@ -21,6 +21,11 @@
   stack size exceeded`.** A C++ header read by the C grammar can nest one
   level per element of a large initializer. The breadth tier now walks
   trees with an explicit stack (#340).
+- **A killed hook no longer holds up queries for five minutes.** When a
+  hook is killed mid-rebuild, its sync lock is now taken over after 30
+  seconds instead of five minutes, so the next query rebuilds rather than
+  waiting and answering from a stale graph. The 30 seconds cover the
+  moment the Stop hook hands its lock to the background sync (#861).
 
 ## 0.30.5
 
