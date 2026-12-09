@@ -8,7 +8,7 @@ import {
   emptyStats, readStats, writeStats, patchStats,
   readSession, writeSession, acquireLock, releaseLock, cacheDir, LOCK_STALE_MS, writeJsonAtomic,
 } from '../src/claude/state.js';
-import { LOCK_MAX_MS, lockHeldByOther, lockHeldIn } from '../src/util/state.js';
+import { LOCK_GRACE_MS, LOCK_MAX_MS, lockHeldByOther, lockHeldIn } from '../src/util/state.js';
 
 function fresh(): string { return mkdtempSync(join(tmpdir(), 'graft-state-')); }
 
@@ -94,7 +94,9 @@ test('lockHeldByOther: another live process, not this one or its parent', () => 
   }
   const gone = spawnSync(process.execPath, ['-e', '']); // already exited
   lockOf(d, gone.pid!, 0);
-  assert.equal(lockHeldByOther(cacheDir(d)), false, 'a dead owner holds nothing — take over instead of waiting (#635)');
+  assert.equal(lockHeldByOther(cacheDir(d)), true, 'a fresh lock naming a dead pid may be mid-handoff to sync-run — wait');
+  lockOf(d, gone.pid!, LOCK_GRACE_MS + 1000);
+  assert.equal(lockHeldByOther(cacheDir(d)), false, 'past the grace a dead owner holds nothing — take over instead of waiting (#635)');
 });
 
 test('writeJsonAtomic leaves no scratch file behind when the write fails', () => {
@@ -124,18 +126,25 @@ test('writeJsonAtomic leaves no scratch file behind when the write fails', () =>
 
 /*
  * Issue #635: the host SIGKILLs a prompt hook mid-rebuild; the lock file
- * survives naming a pid that no longer exists. The pid-liveness check in
- * lockStale only ran after LOCK_STALE_MS, so for the next five minutes every
- * query waited out the lock and answered from a stale graph. A dead owner
- * holds nothing — the pid check must come before the age floor. The age
- * floors stay exactly as they are for live owners (a slow first build keeps
- * its lock for LOCK_STALE_MS, any owner past LOCK_MAX_MS yields).
+ * survives naming a pid that no longer exists, and the old five-minute floor
+ * made every query wait it out. A dead owner now loses the lock once
+ * LOCK_GRACE_MS passes. The grace must not be zero: the Stop hook takes the
+ * lock, spawns a detached sync-run and exits, and until sync-run rewrites the
+ * lock (claimLock) it names the dead hook. Taking it then starts a second build.
  */
-test('a lock with a dead pid is reclaimable immediately, not after five minutes (#635)', () => {
+test('a fresh lock naming a dead pid is not stolen: the Stop hook → sync-run handoff window', () => {
   const d = fresh();
-  lockOf(d, deadPid(), 1000); // one second old — the SIGKILL just happened
-  assert.equal(lockHeldIn(cacheDir(d)), false, 'a dead owner holds nothing');
-  assert.equal(acquireLock(d), true, 'reclaimed immediately');
+  lockOf(d, deadPid(), 1000); // the Stop hook just exited; sync-run is still starting
+  assert.equal(lockHeldIn(cacheDir(d)), true, 'the handoff keeps the lock');
+  assert.equal(acquireLock(d), false, 'a third process does not start a second build');
+});
+
+test('a lock naming a dead pid is reclaimed once the grace passes, not after five minutes (#635)', () => {
+  const d = fresh();
+  assert.ok(LOCK_GRACE_MS < LOCK_STALE_MS);
+  lockOf(d, deadPid(), LOCK_GRACE_MS + 1000);
+  assert.equal(lockHeldIn(cacheDir(d)), false, 'a dead owner past the grace holds nothing');
+  assert.equal(acquireLock(d), true, 'reclaimed');
 });
 
 test('a young lock with a live pid stays held — the age rule still protects slow builds (#635)', () => {
