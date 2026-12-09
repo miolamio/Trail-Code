@@ -17,6 +17,7 @@ import { toPosixPath } from "../util/paths.js";
 import type { EdgeV1, Kind, NodeV1, Relation } from "./types.js";
 import { languageOf, type RawEdge } from "./extract.js";
 import { genericLangOf } from "./generic.js";
+import { resolveTsAlias, type TsPathConfig } from "./ts-paths.js";
 
 const IMPORT_EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py"];
 /** C/C++ source + header extensions, for resolving `#include` targets. */
@@ -126,6 +127,9 @@ export interface ResolveOptions {
    * (`example.com/app/pkg/util`) to the in-repo directory they name, relative to the
    * owning module's `go.mod` location. Empty/absent → Go imports stay external strings. */
   goModules?: GoModule[];
+  /** Compiled TS/JS path aliases. They are scoped to config directories and
+   * resolve only when a candidate is present in this graph. */
+  tsAliases?: TsPathConfig[];
 }
 
 export function resolveEdges(
@@ -265,13 +269,17 @@ export function resolveEdges(
                   ? resolvePhpUse(e.specifier, phpFilesBySuffix)
                   : e.file.endsWith(".gleam")
                     ? resolveGleamImport(e.specifier, gleamFilesBySuffix)
-                    : resolveImport(e.specifier, e.file, byId);
+                    : resolveImport(e.specifier, e.file, byId, opts.tsAliases);
       add(e.source, target, "imports", "extracted");
     } else if (e.relation === "extends" || e.relation === "implements") {
       // `implements` also resolves to a `trait` — PHP models trait composition
       // (`use SomeTrait;`) as an implements edge, and a trait is a valid target.
-      const kinds: Kind[] = e.relation === "implements" ? ["interface", "trait"] : ["class", "interface"];
-      const hit = resolveName(e.name!, e.file, kinds, perFileName, globalName);
+      const isGo = e.file.endsWith(".go");
+      const kinds: Kind[] =
+        e.relation === "implements" ? ["interface", "trait"] : isGo ? ["struct", "interface"] : ["class", "interface"];
+      let hit = resolveName(e.name!, e.file, kinds, perFileName, globalName);
+      // A Go embed names a type in the embedder's own package, never one elsewhere.
+      if (isGo && hit && posix.dirname(hit.id.split("#")[0]) !== posix.dirname(toPosixPath(e.file))) hit = null;
       // an unresolved base is usually an external/imported type — keep the name.
       add(e.source, hit?.id ?? e.name!, e.relation, hit?.confidence ?? "inferred");
     } else if (e.relation === "references" && e.name) {
@@ -283,7 +291,7 @@ export function resolveEdges(
           ? resolvePhpUse(e.specifier, phpFilesBySuffix)
           : e.file.endsWith(".gleam")
             ? resolveGleamImport(e.specifier, gleamFilesBySuffix)
-            : resolveImport(e.specifier, e.file, byId);
+            : resolveImport(e.specifier, e.file, byId, opts.tsAliases);
         if (!byId.has(targetFile)) continue; // external or unresolved module
         const candidates = narrowGleamByKind(perFileName.get(targetFile)?.get(e.name) ?? [], e.file, TYPE_KINDS);
         if (candidates.length === 1) add(e.source, candidates[0].id, "references", "extracted");
@@ -341,7 +349,18 @@ export function resolveEdges(
         if (candidates.length === 1) add(e.source, candidates[0].id, "calls", "extracted");
         continue;
       }
+      // A Java receiver imported by name: a class that lives outside the repo has no in-repo
+      // method to point at, even when a class of the same simple name exists here.
+      if (e.specifier && e.file.endsWith(".java") && !byId.has(resolveJavaImport(e.specifier, javaFilesBySuffix))) continue;
       if (e.viaMember) {
+        if (e.recvModule && !e.recvType) {
+          // `util.f()` / `u.f()` / `sub.f()`: the receiver is an imported module, so
+          // look the name up inside that module's file only. Anything the module does
+          // not define, or a module that is not in the repo, links nothing.
+          const hit = resolvePyModuleMember(e, perFileName, byId);
+          if (hit) add(e.source, hit.id, "calls", "extracted");
+          continue;
+        }
         if (!e.recvType) continue;
         const hit = resolveTypedMember(e.recvType, e.name!, e.file, ownerMethod, classParents, classTraits, e.argCount);
         if (hit === "ambiguous") continue; // drop — never guess past an ambiguous owner
@@ -408,7 +427,7 @@ export function resolveEdges(
       // module that defines the name resolves to that definition alone; one
       // that does not (a barrel re-export) keeps the name-based fallback.
       if (e.specifier) {
-        const targetFile = resolveImport(e.specifier, e.file, byId);
+        const targetFile = resolveImport(e.specifier, e.file, byId, opts.tsAliases);
         if (!byId.has(targetFile)) continue;
         const inModule = (perFileName.get(targetFile)?.get(e.name!) ?? []).filter((n) =>
           callKinds.includes(n.kind),
@@ -441,6 +460,86 @@ export function resolveEdges(
     }
   }
   return out;
+}
+
+/** The directories a Python import can be rooted at, from `file`, nearest first: the
+ * importer's own package tree up from the first ancestor that is not itself a
+ * package (a package directory, one with an `__init__.py`, is never on `sys.path`),
+ * then each higher ancestor, then the repo root, each followed by its `src/` and
+ * `lib/`. A module is importable as `a.b` only at one of these, so a file whose path
+ * merely ENDS in `a/b.py` (an `app/serializers/json.py` against the stdlib `json`)
+ * is not a match. */
+function pyImportRoots(file: string, byId: Map<string, NodeV1>): string[] {
+  const tops: string[] = [];
+  for (let dir = posix.dirname(toPosixPath(file)); dir !== "." && dir !== "/"; dir = posix.dirname(dir)) {
+    if (!byId.has(`${dir}/__init__.py`)) tops.push(dir);
+  }
+  tops.push("");
+  return tops.flatMap((t) => [t, posix.join(t, "src"), posix.join(t, "lib")]);
+}
+
+/** Memo for {@link resolvePyModule}, per node index: every `util.f()` call in a file
+ * asks the same `(file, spec)` question. */
+const pyModuleMemo = new WeakMap<Map<string, NodeV1>, Map<string, string | null>>();
+
+/** The repo file a Python module specifier denotes, or null when it is external,
+ * unresolvable or ambiguous. Relative specifiers (`.`, `..a`) are anchored at the
+ * importing file's package. Absolute ones are looked up under {@link pyImportRoots}
+ * in order, as `sys.path` would: the first root holding the module wins, and two
+ * different files at that one root (`m.py` and `m/__init__.py`) drop. */
+function resolvePyModule(spec: string, file: string, byId: Map<string, NodeV1>): string | null {
+  let memo = pyModuleMemo.get(byId);
+  if (!memo) pyModuleMemo.set(byId, (memo = new Map()));
+  const key = `${file}\0${spec}`;
+  if (memo.has(key)) return memo.get(key)!;
+  const found = lookupPyModule(spec, file, byId);
+  memo.set(key, found);
+  return found;
+}
+
+function lookupPyModule(spec: string, file: string, byId: Map<string, NodeV1>): string | null {
+  const dots = /^\.*/.exec(spec)![0].length;
+  const rest = spec.slice(dots).split(".").join("/");
+  const filesAt = (base: string): string[] =>
+    [`${base}.py`, `${base}.pyi`, posix.join(base, "__init__.py")].filter((c) => byId.get(c)?.kind === "file");
+  if (dots > 0) {
+    let dir = posix.dirname(toPosixPath(file));
+    for (let i = 1; i < dots; i++) dir = posix.dirname(dir);
+    // A bare `.` / `..` is the package itself: only its `__init__` can stand for it,
+    // never a `<dir>.py` that happens to sit beside the directory.
+    if (!rest) return byId.get(posix.join(dir, "__init__.py"))?.kind === "file" ? posix.join(dir, "__init__.py") : null;
+    return filesAt(posix.join(dir, rest))[0] ?? null;
+  }
+  for (const root of pyImportRoots(file, byId)) {
+    const hits = filesAt(posix.join(root, rest));
+    if (hits.length > 0) return hits.length === 1 ? hits[0] : null;
+  }
+  return null;
+}
+
+/** Resolve `<module>.<name>()` to a function (or, failing that, a class
+ * constructor) defined in the module's own file. Null unless exactly one matches. */
+function resolvePyModuleMember(
+  e: RawEdge,
+  perFileName: Map<string, Map<string, NodeV1[]>>,
+  byId: Map<string, NodeV1>,
+): NodeV1 | null {
+  if (!PY_EXT.test(e.file) || !e.name || !e.recvModule) return null;
+  // `from pkg import m`: if `pkg` itself defines `m`, that attribute wins over a
+  // submodule of the same name, and `m.f()` is a call on that value, not a module.
+  if (e.recvModuleOf) {
+    const pkgFile = resolvePyModule(e.recvModuleOf.pkg, e.file, byId);
+    if (pkgFile && perFileName.get(pkgFile)?.has(e.recvModuleOf.name)) return null;
+  }
+  const target = resolvePyModule(e.recvModule, e.file, byId);
+  if (!target) return null;
+  const inFile = perFileName.get(target)?.get(e.name) ?? [];
+  for (const kinds of [["function"], PY_CTOR_KINDS] as Kind[][]) {
+    const matches = inFile.filter((n) => kinds.includes(n.kind));
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1) return null;
+  }
+  return null;
 }
 
 function push<T>(map: Map<string, T[]>, key: string, val: T): void {
@@ -558,6 +657,11 @@ function resolveTypedMember(
   const visited = new Set<string>([recvType]);
   let frontier = [recvType];
   for (let depth = 0; depth <= MAX_DEPTH && frontier.length; depth++) {
+    // Go: the same method promoted from two embedded types at one depth is an ambiguous
+    // selector, which the compiler rejects, so no call can mean either of them.
+    if (file.endsWith(".go") && frontier.filter((t) => ownerMethod.get(`${t}.${name}`)?.some((c) => reachable(file, c.path))).length > 1) {
+      return "ambiguous";
+    }
     for (const type of frontier) {
       const all = ownerMethod.get(`${type}.${name}`)?.filter((c) => reachable(file, c.path));
       if (all && all.length > 0) {
@@ -628,12 +732,25 @@ function resolveTraitMember(
  * Resolve a module specifier to a file node id when it points inside the repo;
  * otherwise return the raw specifier (external package or unresolved path).
  */
-function resolveImport(spec: string, file: string, byId: Map<string, NodeV1>): string {
-  if (!spec.startsWith(".")) return spec;
+function resolveImport(
+  spec: string,
+  file: string,
+  byId: Map<string, NodeV1>,
+  tsAliases?: TsPathConfig[],
+): string {
+  if (!spec.startsWith(".")) {
+    if (!/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|vue|svelte|astro)$/i.test(file)) return spec;
+    return resolveTsAlias(spec, file, tsAliases, (candidate) => findImportCandidate(candidate, byId)) ?? spec;
+  }
   // Belt-and-braces: `node.path` is posix by construction (`../util/paths.ts`),
   // but this also accepts a hand-written or hand-edited graph.
   const dir = posix.dirname(toPosixPath(file));
   const base = posix.normalize(posix.join(dir, spec));
+  return findImportCandidate(base, byId) ?? spec;
+}
+
+/** The shared candidate order keeps aliases and relative imports equally certain. */
+function findImportCandidate(base: string, byId: Map<string, NodeV1>): string | null {
   const noExt = base.replace(/\.(js|jsx|mjs|cjs|ts|tsx|py)$/, "");
   const candidates = [
     base,
@@ -641,7 +758,7 @@ function resolveImport(spec: string, file: string, byId: Map<string, NodeV1>): s
     ...IMPORT_EXTS.map((e) => `${noExt}/index${e}`),
   ];
   for (const c of candidates) if (byId.has(c)) return c;
-  return spec;
+  return null;
 }
 
 /**
