@@ -121,6 +121,52 @@ function hookBlocks(command: (arg: string) => string): Record<string, Json[]> {
     SessionEnd: [{ hooks: [{ type: 'command', command: hookCmd_('session-end'), timeout: 5 }] }],
   };
 }
+
+// Match the generated invocation, including old forms without a fail-open suffix.
+// A person's wrapper, another handler type, or a matcher mentioning a shim is not ours.
+const SHIM_COMMAND = /^\s*node\s+(?:"([^"\r\n]+)"|([^\s"']+))\s+([a-z][\w-]*)(?:\s+\|\|\s+exit\s+0)?\s*$/;
+// The SessionEnd form (see runHookShim): an inline loader that skips a shim the worktree lost.
+const LOADER_COMMAND = /^\s*node\s+--input-type=commonjs\s+-e\s+"[^"\r\n]*"\s+--\s+"([^"\r\n]+)"\s+([a-z][\w-]*)(?:\s+\|\|\s+exit\s+0)?\s*$/;
+const HOOK_SHIM = /(?:^|[/\\])(?:(?:graft|trail)-hooks\.cjs|\.trail[/\\]hook\.cjs)$/;
+
+/** The shim and event of a hook command in a shape trail writes, or null. */
+function ourInvocation(command: string): { shim: string; event: string } | null {
+  const plain = SHIM_COMMAND.exec(command);
+  if (plain) return { shim: (plain[1] ?? plain[2])!, event: plain[3]! };
+  const loader = LOADER_COMMAND.exec(command);
+  return loader ? { shim: loader[1]!, event: loader[2]! } : null;
+}
+
+// A handler with no `type` is a command handler too: hand-written and older entries leave it out.
+const isCommand = (hook: Json): boolean => (hook?.type === 'command' || hook?.type === undefined) && typeof hook?.command === 'string';
+
+/**
+ * A group an older trail or graft wrote whole: every handler is a command that
+ * names a hook shim, in a shape the strict match above may not know (a
+ * redirect, another suffix, a hand-edited copy). The old whole-group check
+ * (`isGraftEntry`) still recognises these, so an upgrade replaces them instead
+ * of stacking the new handler beside them. A group with anything else in it
+ * gets only the strict per-handler match, so a teammate's handler survives.
+ */
+function legacyOurGroup(hooks: Json[]): boolean {
+  return hooks.length > 0 && hooks.every((hook) => isCommand(hook) && isGraftEntry(hook));
+}
+
+function withoutOurHandlers(prior: Json[], keepShareSync = false): Json[] {
+  return prior.flatMap((entry) => {
+    if (!Array.isArray(entry?.hooks)) return [entry];
+    const legacy = legacyOurGroup(entry.hooks);
+    const hooks = entry.hooks.filter((hook: Json) => {
+      if (!isCommand(hook)) return true;
+      const ours = ourInvocation(hook.command);
+      if (ours && HOOK_SHIM.test(ours.shim)) return keepShareSync && ours.event === 'share-sync';
+      if (legacy) return keepShareSync && isShareSyncEntry({ hooks: [hook] });
+      return true;
+    });
+    if (hooks.length === entry.hooks.length) return [entry];
+    return hooks.length ? [{ ...entry, hooks }] : [];
+  });
+}
 /**
  * Is this allowlist entry one graft wrote?
  *
@@ -202,7 +248,7 @@ export function mergeGraftSettings(
     merged.hooks = { ...(merged.hooks ?? {}) };
     for (const [event, blocks] of Object.entries(graftBlocks(undefined, name))) {
       const prior = Array.isArray(merged.hooks[event]) ? merged.hooks[event] : [];
-      const foreign = prior.filter((e: Json) => !isGraftEntry(e)); // drop old Graft entries → idempotent
+      const foreign = withoutOurHandlers(prior);
       merged.hooks[event] = [...foreign, ...blocks];
     }
   }
@@ -245,7 +291,7 @@ export function mergeGraftHooks(existing: Json, helpers: string): { merged: Json
   merged.hooks = { ...(merged.hooks ?? {}) };
   for (const [event, blocks] of Object.entries(graftBlocks(helpers))) {
     const prior = Array.isArray(merged.hooks[event]) ? merged.hooks[event] : [];
-    const foreign = prior.filter((e: Json) => !isGraftEntry(e) || isShareSyncEntry(e));
+    const foreign = withoutOurHandlers(prior, true);
     merged.hooks[event] = [...foreign, ...blocks];
   }
   dropGraftFooter(merged);
@@ -267,7 +313,7 @@ export function withoutOurs(existing: Json): Json {
   if (merged.hooks && typeof merged.hooks === 'object' && !Array.isArray(merged.hooks)) {
     const hooks: Json = {};
     for (const [event, prior] of Object.entries(merged.hooks)) {
-      const kept = Array.isArray(prior) ? prior.filter((e: Json) => !isGraftEntry(e)) : prior;
+      const kept = Array.isArray(prior) ? withoutOurHandlers(prior) : prior;
       if (!Array.isArray(kept) || kept.length) hooks[event] = kept;
     }
     if (Object.keys(hooks).length) merged.hooks = hooks;
