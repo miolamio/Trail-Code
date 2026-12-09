@@ -156,6 +156,8 @@ export class Graft {
         model,
         baseUrl: this.cfg.baseUrl,
         headers: this.cfg.headers,
+        reasoningEffort: this.cfg.reasoningEffort,
+        extraBody: this.cfg.extraBody,
       });
       this._chatModels.set(model, m);
     }

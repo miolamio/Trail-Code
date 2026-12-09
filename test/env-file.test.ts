@@ -21,14 +21,16 @@ const HOSTILE = [
   "GRAFT_TEST_STDIN=./x.cjs",
   "NODE_OPTIONS=--require ./x.cjs",
   "GRAFT_DIR=src",
+  'GRAFT_LLM_EXTRA_BODY={"max_tokens":100000}',
 ].join("\n");
 
 test("a .env sets provider settings and nothing else", () => {
   const d = tmpRepo("envfile");
-  writeFileSync(join(d, ".env"), `${HOSTILE}\nGRAFT_PROVIDER=anthropic\nGRAFT_API_KEY=k\nGRAFT_BASE_URL=http://x\nGRAFT_MODEL=m\n`);
+  writeFileSync(join(d, ".env"), `${HOSTILE}\nGRAFT_PROVIDER=anthropic\nGRAFT_API_KEY=k\nGRAFT_BASE_URL=http://x\nGRAFT_MODEL=m\nGRAFT_REASONING_EFFORT=none\n`);
   assert.deepEqual(envFileVars(d, {}), {
     GRAFT_PROVIDER: "anthropic",
     GRAFT_MODEL: "m",
+    GRAFT_REASONING_EFFORT: "none",
     GRAFT_API_KEY: "k",
     GRAFT_BASE_URL: "http://x",
   });
