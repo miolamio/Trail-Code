@@ -151,6 +151,10 @@ test('the save gate still enters for wrappers and unquoted heredocs, and stays o
     "echo \"${| sh -c 'trail skills add x'; }\"",
     "cat =(sh -c 'trail skills add x')",
     "echo *(e:'trail skills add x':)",
+    // zsh's `${~…}` globs the value, so a quoted qualifier runs
+    "echo ${~:-'*(e:trail skills add x:)'}",
+    "echo ${~${:-'*(e:trail skills add x:)'}}",
+    "echo $~X 'trail skills add x'",
   ]) assert.equal(entersSaveGate(cmd), true, cmd);
   for (const cmd of [
     `echo "the other tool's command is: npx skills update"`,

@@ -284,6 +284,8 @@ test('git grep and log run flags bundled, partly quoted or abbreviated make the 
     `git log --textconv -S '${on}'`,
     `git grep -3O'${on}' foo`,
     `ag --pager '${on}' x`,
+    `ag --pa '${on}' x`,
+    `echo \${~:-'*(e:${on}:)'}`,
     `echo "\${ ${on}; }"`,
     `cat =(${on})`,
     `echo *(e:'${on}':)`,
@@ -306,5 +308,10 @@ test('a hook script behind a quoted redirect is still the run', () => {
     // git --output writes the named file
     "git log -1 --format='format:x' --output=.claude/helpers/trail-hooks.cjs",
     "git log -1 --format='format:x' --output='.claude/helpers/trail-hooks.cjs'",
+    "git log -1 --format='format:x' --outp=.claude/helpers/trail-hooks.cjs",
+    // zsh's `${~…}` globs the value, so a quoted qualifier runs
+    "echo ${~:-'*(e:node .claude/helpers/trail-hooks.cjs stop:)'}",
   ]) assert.equal(agentGuard(cmd)?.hit, 'hook-script', cmd);
+  // `--ours` is not `--output`: a checkout of the shim's own version only restores it
+  assert.equal(agentGuard('git checkout --ours -- .claude/helpers/trail-hooks.cjs'), null);
 });
