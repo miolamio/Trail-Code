@@ -20,6 +20,7 @@ language) that now covers most of them. With gratitude to:
 - **@Ansh-Sonkusare** (#159) — Nix.
 - **@shovelmn12** (#130) — Kotlin, promoted to full-fidelity depth extraction.
 - **@mattstrayer** (#219) — Swift.
+- **@Frankie-Xu** (#196) — HTML.
 
 If you contributed a language PR and aren't listed here, please open an issue —
 the omission is an oversight, not a slight.

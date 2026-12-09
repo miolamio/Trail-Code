@@ -48,11 +48,11 @@ export const GENERIC_LANGS: readonly GenericLang[] = [
   { name: "rust", exts: [".rs"], wasm: "rust" },
   { name: "java", exts: [".java"], wasm: "java" },
   { name: "c", exts: [".c", ".h"], wasm: "c" },
-  { name: "cpp", exts: [".cpp", ".cc", ".cxx", ".hpp", ".hh"], wasm: "cpp" },
+  { name: "cpp", exts: [".cpp", ".cc", ".cxx", ".hpp", ".hh", ".mq5", ".mqh"], wasm: "cpp" },
   { name: "ruby", exts: [".rb"], wasm: "ruby" },
   { name: "c_sharp", exts: [".cs"], wasm: "c_sharp" },
-  // These ship a tags.scm (calls + symbols); ocaml/zig have none and use the
-  // node-kind walker fallback (symbols only) — still one row, zero query.
+  // These ship a tags.scm (calls + symbols); ocaml/zig/html have none and use
+  // the node-kind walker fallback (symbols only) — still one row, zero query.
   { name: "scala", exts: [".scala", ".sc"], wasm: "scala" },
   { name: "elixir", exts: [".ex", ".exs"], wasm: "elixir" },
   { name: "solidity", exts: [".sol"], wasm: "solidity" },
@@ -67,6 +67,9 @@ export const GENERIC_LANGS: readonly GenericLang[] = [
   { name: "julia", exts: [".jl"], wasm: "julia" },
   { name: "glsl", exts: [".glsl"], wasm: "glsl" }, // #293; gdscript is #299
   { name: "bash", exts: [".sh", ".bash"], wasm: "bash" },
+  // HTML's grammar has no definition-shaped nodes, so the walker yields a file
+  // node only — enough for Django/etc. templates to be findable by name (#150).
+  { name: "html", exts: [".html", ".htm"], wasm: "html" },
 ];
 
 /**
@@ -331,7 +334,30 @@ export function extractGeneric(rel: string, source: string, langName: string): E
   else if (langName === "php") extractPhpUses(tree.rootNode as TsNode, rel, rawEdges);
   else if (langName === "gleam") extractGleamModules(tree.rootNode as TsNode, rel, defs, rawEdges);
   else if (langName === "elixir") extractElixir(tree.rootNode as TsNode, rel, nodes, defs, rawEdges);
+  else if (langName === "dart") extractDartImports(tree.rootNode as TsNode, rel, rawEdges);
   return { nodes, rawEdges };
+}
+
+/** Dart file directives may name several relative URIs through conditional imports or exports. */
+function extractDartImports(root: TsNode, rel: string, rawEdges: RawEdge[]): void {
+  function visit(node: TsNode): void {
+    if (node.type === "uri") {
+      const match = /^r?(["'])([^\\$\r\n]+)\1$/.exec(node.text);
+      const path = match?.[2];
+      if (!path || /^(?:\/|[a-z][a-z0-9+.-]*:)/i.test(path)) return;
+      const specifier = path.startsWith("./") || path.startsWith("../") ? path : `./${path}`;
+      rawEdges.push({ source: rel, relation: "imports", specifier, file: rel });
+      return;
+    }
+    for (let i = 0; i < (node.namedChildCount ?? 0); i++) {
+      const child = node.namedChild?.(i);
+      if (child) visit(child);
+    }
+  }
+  for (let i = 0; i < (root.namedChildCount ?? 0); i++) {
+    const node = root.namedChild?.(i);
+    if (node && (node.type === "import_or_export" || node.type === "part_directive")) visit(node);
+  }
 }
 
 /** PHP `use App\Models\User;` → a file→class-file `imports` raw edge, one per imported
