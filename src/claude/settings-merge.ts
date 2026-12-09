@@ -31,7 +31,16 @@ const REPO_HELPERS = '${CLAUDE_PROJECT_DIR:-.}/.claude/helpers';
  * global copy exists to cover, so it cannot reuse the repo form.
  */
 function hookCmd(arg: string, helpers: string = REPO_HELPERS, name: 'graft' | 'trail' = 'graft'): string {
-  return `node "${helpers}/${name}-hooks.cjs" ${arg}`;
+  return runHookShim(`${helpers}/${name}-hooks.cjs`, arg);
+}
+
+function runHookShim(shim: string, arg: string): string {
+  if (arg !== 'session-end') return `node "${shim}" ${arg}`;
+  // Claude can remove a worktree before SessionEnd runs. Check in the same Node
+  // process that loads the shim, so an absent file exits quietly and a present
+  // shim still receives the event as process.argv[2].
+  const load = "const file = process.argv[1]; if (require('node:fs').existsSync(file)) require(require('node:path').resolve(file));";
+  return `node --input-type=commonjs -e "${load}" -- "${shim}" ${arg}`;
 }
 
 /**
@@ -48,7 +57,7 @@ export function failOpen(command: string): string {
 }
 /** trail's committed hook, `.trail/hook.cjs`, run for one event. */
 export function trailHookCmd(arg: string): string {
-  return `node "\${CLAUDE_PROJECT_DIR:-.}/.trail/hook.cjs" ${arg}`;
+  return runHookShim('${CLAUDE_PROJECT_DIR:-.}/.trail/hook.cjs', arg);
 }
 function graftBlocks(helpers?: string, name: 'graft' | 'trail' = 'graft'): Record<string, Json[]> {
   return hookBlocks((arg) => hookCmd(arg, helpers, name));
@@ -76,7 +85,16 @@ function hookBlocks(command: (arg: string) => string): Record<string, Json[]> {
       // but the handler no-ops instantly unless there is something to record, so an
       // unrelated Bash or a plain Read costs only a stdin read. `Skill` is the
       // agent using a skill: one of the repo's goes to the workspace as a run.
-      { matcher: 'Bash|mcp__graft__|mcp__trail__|Read|Grep|Glob|Skill', hooks: [{ type: 'command', command: hookCmd_('tool-savings'), timeout: 8 }] },
+      // The matcher is anchored regex, not bare names: Claude Code reads a
+      // matcher of plain characters as a list of EXACT tool names, so a bare
+      // `mcp__trail__` would match only a tool literally named that and never a
+      // real `mcp__<server>__trail_find_code`. The native names are anchored
+      // (`^…$`) so they stay exact once the value is a regex, and MCP tools are
+      // matched by their tool-name suffix so any server key fires — including
+      // plugin-scoped servers (`mcp__plugin_<name>_<server>__…`). The handler
+      // still filters by the real tool-name list, so third-party MCP tools
+      // classify as neither and cost a stdin read.
+      { matcher: '^(Bash|Read|Grep|Glob|Skill)$|^mcp__.+__(graft|trail)_', hooks: [{ type: 'command', command: hookCmd_('tool-savings'), timeout: 8 }] },
     ],
     // Longer than the other hooks: its `graft ask` is a real query, and a query
     // brings the graph up to date first (graph/refresh.ts). The hook itself
@@ -162,7 +180,7 @@ function applyStatusline(
 
 export function mergeGraftSettings(
   existing: Json,
-  opts: { statusline?: boolean; name?: 'graft' | 'trail' } = {},
+  opts: { statusline?: boolean; hooks?: boolean; name?: 'graft' | 'trail' } = {},
 ): { merged: Json; warnings: string[] } {
   const merged: Json = { ...(existing ?? {}) };
   const name = opts.name ?? 'graft';
@@ -180,11 +198,13 @@ export function mergeGraftSettings(
     name,
   );
 
-  merged.hooks = { ...(merged.hooks ?? {}) };
-  for (const [event, blocks] of Object.entries(graftBlocks(undefined, name))) {
-    const prior = Array.isArray(merged.hooks[event]) ? merged.hooks[event] : [];
-    const foreign = prior.filter((e: Json) => !isGraftEntry(e)); // drop old Graft entries → idempotent
-    merged.hooks[event] = [...foreign, ...blocks];
+  if (opts.hooks !== false) {
+    merged.hooks = { ...(merged.hooks ?? {}) };
+    for (const [event, blocks] of Object.entries(graftBlocks(undefined, name))) {
+      const prior = Array.isArray(merged.hooks[event]) ? merged.hooks[event] : [];
+      const foreign = prior.filter((e: Json) => !isGraftEntry(e)); // drop old Graft entries → idempotent
+      merged.hooks[event] = [...foreign, ...blocks];
+    }
   }
 
   // Legacy graft footer entries were bare strings, which Claude Code rejects at
@@ -299,9 +319,10 @@ export function mergeTrailShared(existing: Json): Json {
  */
 export function mergeTrailLocal(
   existing: Json,
-  opts: { statusline?: boolean; hooks?: boolean; sessionStart?: boolean; theirs?: (Json | null)[] } = {},
+  opts: { statusline?: boolean; hooks?: boolean; preserveHooks?: boolean; sessionStart?: boolean; theirs?: (Json | null)[] } = {},
 ): { merged: Json; warnings: string[]; statusline: 'trail' | 'theirs' | 'off' } {
   const merged = withoutOurs(existing);
+  if (opts.preserveHooks && Object.hasOwn(existing, 'hooks')) merged.hooks = existing.hooks;
   const warnings: string[] = [];
   let statusline: 'trail' | 'theirs' | 'off' = 'off';
   if (statuslineWanted(opts)) {

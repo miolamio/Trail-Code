@@ -26,6 +26,7 @@ export function safeExtensions(list: unknown): string[] {
   if (!Array.isArray(list)) return [];
   return list.filter((e): e is string => typeof e === 'string' && /^\.?[A-Za-z0-9][A-Za-z0-9_+.-]*$/.test(e));
 }
+import { readFingerprint } from '../graph/fingerprint.js';
 
 /** MONEY GUARD: plain `graft build` only — structural, $0, offline. Never --deep. */
 function realBuild(dir: string, timeout = BUILD_TIMEOUT_MS): void {
@@ -43,6 +44,12 @@ function realBuild(dir: string, timeout = BUILD_TIMEOUT_MS): void {
     if (!workspace && process.env.GRAFT_DIR) args.push('--dir', outDir);
     const extensions = safeExtensions(readGraph(wiringPath(outDir))?.meta?.extensions);
     if (extensions.length) args.push('--extensions', ...extensions);
+    // A plain rebuild keeps a prior --only-dir selection; the saved fingerprint is
+    // its only record. An entry that looks like a flag is dropped, as above.
+    const onlyDirs: unknown = readFingerprint(outDir)?.onlyDirs;
+    for (const d of Array.isArray(onlyDirs) ? onlyDirs : []) {
+      if (typeof d === 'string' && d && !d.startsWith('-')) args.push('--only-dir', d);
+    }
     const env = workspace ? { ...process.env, GRAFT_DIR: undefined } : process.env;
     execFileSync(process.execPath, args, { cwd: root, env, stdio: 'ignore', timeout, windowsHide: true });
   }
