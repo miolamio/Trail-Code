@@ -39,8 +39,13 @@ export function renderStatusline(
 ): string[] {
   // The folder first: with several terminals open, it's what tells them apart.
   const mark = C.muted('◤ ') + (ctx.folder ? C.text(ctx.folder) + SEP : '');
+  // The context meter comes from the host (Claude Code's context_window), not the
+  // graph, so it has to survive a missing graph rather than vanish with it (#461).
+  const ctxSegment = typeof ctx.ctxPct === 'number' ? C.text(`ctx ${ctx.ctxPct}%`) : null;
   if (!stats) {
-    return [mark + C.muted(`${brand()} · not built · run `) + C.text(cmd('graft build'))];
+    const lines = [mark + C.muted(`${brand()} · not built · run `) + C.text(cmd('graft build'))];
+    if (ctxSegment) lines.push(C.muted('▸ ') + ctxSegment);
+    return lines;
   }
   const top = [mark + C.indigo(brand()), C.text(`${stats.nodeCount} nodes / ${stats.edgeCount} edges`)];
   top.push(freshnessSegment(stats));
@@ -57,7 +62,7 @@ export function renderStatusline(
   }
 
   const bottom: string[] = [];
-  if (typeof ctx.ctxPct === 'number') bottom.push(C.text(`ctx ${ctx.ctxPct}%`));
+  if (ctxSegment) bottom.push(ctxSegment);
   if (stats.lastFile) bottom.push(C.muted('last: ') + C.text(basename(stats.lastFile)));
 
   const lines = [top.join(SEP)];
