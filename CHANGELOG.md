@@ -13,6 +13,11 @@
   elsewhere, and says which folder to pass to refresh it. A refresh that
   still empties a graph now says so. The first query after upgrading
   rebuilds the graph once (#443).
+- **A background sync that keeps failing no longer rebuilds every turn.**
+  When the end-of-turn rebuild fails or times out, the hooks now wait
+  before trying again: one minute, then doubling up to 15 minutes, and a
+  sync that works resets the wait. The statusline shows why the last sync
+  failed (#503).
 
 ## 0.30.5
 

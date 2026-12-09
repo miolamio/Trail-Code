@@ -307,13 +307,17 @@ test('runSync clears dirty after a workspace sync writes workspace.json', () => 
   writeWorkspace(d, { version: 1, children: ['api', 'web'] }, resolveContextDir(d));
   const stub = join(d, 'build-stub.cjs');
   writeFileSync(stub, '');
-  writeStats(d, { ...emptyStats(), dirty: true, syncing: true, staleCount: 2 });
+  writeStats(d, { ...emptyStats(), dirty: true, syncing: true, staleCount: 2,
+    syncFailures: 3, syncError: 'boom', syncRetryAt: new Date(Date.now() - 1_000).toISOString() });
   acquireLock(d);
   process.env.GRAFT_TEST_CLI = stub;
   try {
     runSync(d);
     const s = readStats(d)!;
     assert.equal(s.dirty, false, 'a workspace parent has no wiring.json; workspace.json is its index');
+    assert.equal(s.syncFailures, 0, 'a workspace sync that works clears the backoff too');
+    assert.equal(s.syncError, null);
+    assert.equal(s.syncRetryAt, null);
     assert.equal(s.syncing, false);
     assert.ok(s.syncedAt);
     assert.equal(acquireLock(d), true, 'lock released');
