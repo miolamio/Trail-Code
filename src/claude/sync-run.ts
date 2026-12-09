@@ -46,7 +46,8 @@ function realBuild(dir: string, timeout = BUILD_TIMEOUT_MS): void {
     if (extensions.length) args.push('--extensions', ...extensions);
     // A plain rebuild keeps a prior --only-dir selection; the saved fingerprint is
     // its only record. An entry that looks like a flag is dropped, as above.
-    for (const d of readFingerprint(outDir)?.onlyDirs ?? []) {
+    const onlyDirs: unknown = readFingerprint(outDir)?.onlyDirs;
+    for (const d of Array.isArray(onlyDirs) ? onlyDirs : []) {
       if (typeof d === 'string' && d && !d.startsWith('-')) args.push('--only-dir', d);
     }
     const env = workspace ? { ...process.env, GRAFT_DIR: undefined } : process.env;
