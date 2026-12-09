@@ -6,6 +6,21 @@
   out.** Results from test files now carry a `[test]` label and come after
   the production code, so default output looks different. `--no-tests`
   drops them, and files it leaves out don't count as searched (#862).
+- **`trail build` no longer aborts partway through very large repos.** The
+  breadth tier made a new parser for every file and never freed it or its
+  syntax tree. Both live in a WASM heap capped at 2 GB, so on a repo of
+  about 65,000 C files every parse after about 12,000 failed with
+  `Aborted()`. Each grammar now reuses one parser, and every tree is freed
+  after use, in the `.vue`/`.svelte`/`.astro` tier too. If the runtime does
+  abort, later files fail with one message that says to restart, and the
+  build lists at most 20 errors (#340).
+- **A `.vue`, `.svelte` or `.astro` wrapper grammar that crashes is a build
+  error** for that file, not a file with no symbols cached as a success
+  (#340).
+- **A very deeply nested syntax tree no longer fails with `Maximum call
+  stack size exceeded`.** A C++ header read by the C grammar can nest one
+  level per element of a large initializer. The breadth tier now walks
+  trees with an explicit stack (#340).
 - **A fresh clone no longer rewrites your machine-wide agent settings.**
   When a checkout was never set up with `trail init`, the automatic refresh
   after an upgrade now stays inside the checkout and leaves

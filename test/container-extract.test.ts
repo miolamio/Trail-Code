@@ -23,7 +23,17 @@ import {
   containerLangOf,
   containerExtensions,
   isContainerWarm,
+  CONTAINER_LANGS,
+  swapContainerGrammarForTest,
 } from "../src/graph/container.js";
+import {
+  clearWasmPoisonForTest,
+  fallbackLangOf,
+  swapGrammarForTest,
+  wasmRuntimePoisoned,
+  type Loaded,
+} from "../src/graph/generic.js";
+import { setDepthParsersForTest, warmDepthGrammars } from "../src/graph/depth-parser.js";
 import { supportedExtensions } from "../src/graph/source-files.js";
 import { buildGraph } from "../src/graph/build.js";
 import { checkGraph } from "../src/graph/check.js";
@@ -545,5 +555,53 @@ test("container: .svelte and .astro go through a real build, resolve into .ts, a
     assert.deepEqual(check.added, []);
     assert.deepEqual(check.changed, []);
     assert.equal(check.ok, true, `${c.file}: a clean build checks OK`);
+  }
+});
+
+test("a wrapper grammar that throws is a build error, not a clean symbol-less file", async () => {
+  await warmContainerGrammars(["vue"]);
+  const vue = CONTAINER_LANGS.find((l) => l.name === "vue")!;
+  const prev = swapContainerGrammarForTest("vue", new Proxy({}, { get(): never { throw new Error("memory access out of bounds (fake)"); } }));
+  try {
+    assert.throws(
+      () => extractContainer("App.vue", "<script>export function f() {}</script>\n", vue),
+      /vue grammar threw: memory access out of bounds/,
+    );
+  } finally {
+    swapContainerGrammarForTest("vue", prev);
+  }
+});
+
+test("a script block that aborts the shared WASM runtime fails the file instead of dropping the block", async () => {
+  await warmContainerGrammars(["vue"]);
+  const vue = CONTAINER_LANGS.find((l) => l.name === "vue")!;
+  const stand = fallbackLangOf(vue.inner).name;
+  const file = "<script>export function f() {}</script>\n";
+  // No depth grammar, so the block goes to its breadth stand-in, which shares the
+  // wrapper grammar's runtime.
+  setDepthParsersForTest({ readWasm: () => { throw new Error("no wasm (test)"); } });
+  const prev = swapGrammarForTest(stand, null);
+  const throwing = (err: Error): Loaded => ({
+    language: {},
+    query: null,
+    parser: { parse(): never { throw err; }, reset() {}, delete() {} },
+  });
+  try {
+    // An ordinary failure in one block still only costs that block.
+    swapGrammarForTest(stand, throwing(new Error("bad block (fake)")));
+    const ok = extractContainer("App.vue", file, vue);
+    assert.equal(ok.nodes.length, 1, "the file node only; the bad block is skipped");
+
+    // An abort kills the runtime the wrapper tree lives in: the file must fail.
+    const RuntimeError = (globalThis as unknown as { WebAssembly: { RuntimeError: new (m: string) => Error } })
+      .WebAssembly.RuntimeError;
+    swapGrammarForTest(stand, throwing(new RuntimeError("Aborted(). Build with -sASSERTIONS for more info.")));
+    assert.throws(() => extractContainer("App.vue", file, vue), /Aborted\(\)/);
+    assert.ok(wasmRuntimePoisoned(), "the abort is remembered");
+  } finally {
+    clearWasmPoisonForTest();
+    swapGrammarForTest(stand, prev);
+    setDepthParsersForTest({ readWasm: null });
+    await warmDepthGrammars([vue.inner]);
   }
 });
