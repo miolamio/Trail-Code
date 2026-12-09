@@ -86,6 +86,16 @@ const env = { ...process.env, ...gitEnv, ...tmpEnv, HOME: home, USERPROFILE: hom
 delete env.CLAUDE_CONFIG_DIR;
 delete env.CODEX_HOME;
 delete env.TRAIL_HOME;
+// No LLM keys either. A developer who exports one (OPENROUTER_API_KEY, say) made
+// `--deep` tests run a real pass: the fixtures went to the provider, credit was
+// spent, and the tests of the no-key fallback failed. CI has no keys, so this
+// makes a local run match it. The SDKs read their own variables too.
+for (const name of [
+  "GRAFT_API_KEY", "GRAFT_BASE_URL", "GRAFT_PROVIDER", "GRAFT_MODEL", "GRAFT_SYNTH_MODEL",
+  "OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "GRAFT_OPENROUTER_MODEL",
+  "ORCAROUTER_API_KEY", "ORCAROUTER_BASE_URL", "ORCAROUTER_MODEL",
+  "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL",
+]) delete env[name];
 const result = spawnSync(process.execPath, ["--import", "tsx", "--test", ...concurrencyArgs, ...files], {
   cwd: repoRoot,
   stdio: "inherit",
