@@ -27,8 +27,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
-import { readJson, writeJsonAtomic, cacheDir } from './util/state.js';
+import { readJson, writeJsonAtomic, cacheDir, claimWindow, UPKEEP_CLAIM_STALE_MS } from './util/state.js';
 import { startBackgroundWorker } from './util/background-worker.js';
+import { homeFolderRefusal } from './init-guard.js';
 import { HOSTS, hostRelPath } from './hosts/registry.js';
 import { markersFor } from './hosts/sections.js';
 import { getNpmViewVersion, readCurrentVersion } from './cli-meta.js';
@@ -136,6 +137,11 @@ export function maybeRefreshInBackground(
   if (doNotTrack !== undefined && doNotTrack !== '' && doNotTrack !== '0') return false;
   const cache = readUpdateCache(home);
   if (!needsRefresh(cache, now)) return false;
+  // #833: the write-then-reread below only excludes sequential callers — N
+  // sessions starting in the same millisecond all read the stale cache and all
+  // passed. The claim file is the cross-process mutex: one winner per window,
+  // a crashed winner's claim expires, and no claim means no spawn.
+  if (!claimWindow(`${updateCachePath(home)}.claim`, UPKEEP_CLAIM_STALE_MS, now)) return false;
   writeUpdateCache({ latest: cache?.latest ?? null, checkedAt: now }, home);
   if (readUpdateCache(home)?.checkedAt !== now) return false;
   return startBackgroundWorker([graftCliPath(), '_update-check']);
@@ -278,9 +284,18 @@ export function reconcileWiring(
     wired?: (repo: string) => string[];
     rewrite: (repo: string, hosts: string[], opts: WiringOpts, toTrail: boolean) => void;
     toTrail?: (repo: string) => boolean;
+    /** Overrides homedir() in tests. */
+    home?: string;
   },
 ): WiringRefresh | null {
   try {
+    // #829: user-scope agent wiring (~/.claude/helpers, ~/.claude/skills, the
+    // graft MCP entry) makes the home folder look like a wired repository, and
+    // a version-change upkeep would then refresh ~ — deleting user-scope
+    // helpers and skills and disabling the graft MCP server with nothing
+    // registered in its place. The home folder is not a repository; the same
+    // refusal `init` already gives, applied before anything is read or written.
+    if (homeFolderRefusal(repo, deps.home) !== null) return null;
     const stamp = readStamp(repo);
     const toTrail = deps.toTrail?.(repo) ?? false;
     if (stamp && stamp.version === current && !toTrail) return null;
