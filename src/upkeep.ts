@@ -24,8 +24,9 @@
  *   • Claude Code   — `session-start` hook (src/claude/hooks.ts)
  *   • Cursor/Codex  — MCP server boot (src/mcp/server.ts), and any CLI command
  */
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { readJson, writeJsonAtomic, cacheDir, claimWindow, UPKEEP_CLAIM_STALE_MS } from './util/state.js';
 import { startBackgroundWorker } from './util/background-worker.js';
@@ -184,7 +185,8 @@ export interface WiringOpts {
 
 export const DEFAULT_WIRING_OPTS: WiringOpts = { global: true, mcp: true, hooks: true, statusline: true };
 
-/** Older stamps replay plain init defaults. Without a stamp, refresh only the checkout. */
+/** Older stamps replay plain init defaults. Without a stamp, refresh only the checkout
+ * (callers pass {@link inheritedStamp} first, so "without" means none anywhere). */
 export function wiringOpts(stamp: WiringStamp | null): WiringOpts {
   return { ...DEFAULT_WIRING_OPTS, ...(stamp ? stamp.opts : { global: false }) };
 }
@@ -210,6 +212,56 @@ export function readStamp(repo: string): WiringStamp | null {
   return readJson<WiringStamp>(stampPath(repo));
 }
 
+/** The checkout's top level and its shared git dir (the main `.git` for a linked
+ * worktree), or null when `repo` is not itself the top of a git checkout: a plain
+ * folder inside some other repo must not borrow that repo's record. */
+function gitCommon(repo: string): { common: string; main: string | null } | null {
+  try {
+    const r = spawnSync('git', ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], {
+      cwd: repo,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    if (r.status !== 0) return null;
+    const [top, common] = r.stdout.trim().split('\n').map((l) => l.trim());
+    if (!top || !common || realpathSync.native(top) !== realpathSync.native(repo)) return null;
+    // A bare or --separate-git-dir layout has no main checkout to read.
+    return { common, main: basename(common) === '.git' ? dirname(common) : null };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A copy of the stamp kept in the shared git dir. `graft/` is a cache anyone may
+ * delete, so the stamp under it can't be the only record that this clone was set
+ * up with machine-wide wiring: after `rm -rf graft` the checkout would look like a
+ * fresh clone and quietly stop refreshing `~/.claude` and `~/.codex`. The git dir
+ * survives that, is shared by every linked worktree, and is absent from a fresh
+ * clone, which is exactly the "never set up here" signal.
+ */
+const SHARED_STAMP = 'trail-wiring-stamp.json';
+
+/**
+ * The stamp a checkout without its own should follow: the main worktree's (a
+ * linked worktree of a set-up repo is the same setup), else the shared copy in
+ * the git dir (which also covers a deleted `graft/`). Null for a fresh clone that
+ * was never set up, whose refresh then stays inside the checkout.
+ */
+export function inheritedStamp(repo: string): WiringStamp | null {
+  const git = gitCommon(repo);
+  if (!git) return null;
+  if (git.main) {
+    try {
+      if (realpathSync.native(git.main) !== realpathSync.native(repo)) {
+        const main = readStamp(git.main);
+        if (main) return main;
+      }
+    } catch { /* main checkout gone: fall through to the shared copy */ }
+  }
+  return readJson<WiringStamp>(join(git.common, SHARED_STAMP));
+}
+
 export function writeStamp(
   repo: string,
   version: string,
@@ -217,14 +269,14 @@ export function writeStamp(
   opts: Partial<WiringOpts> = {},
   at = new Date().toISOString(),
 ): void {
+  const stamp: WiringStamp = { version, hosts: [...hosts].sort(), opts: { ...DEFAULT_WIRING_OPTS, ...opts }, at };
   try {
-    writeJsonAtomic(stampPath(repo), {
-      version,
-      hosts: [...hosts].sort(),
-      opts: { ...DEFAULT_WIRING_OPTS, ...opts },
-      at,
-    } satisfies WiringStamp);
+    writeJsonAtomic(stampPath(repo), stamp);
   } catch { /* unwritable graft/ — a refresh will just be retried next session */ }
+  try {
+    const git = gitCommon(repo);
+    if (git) writeJsonAtomic(join(git.common, SHARED_STAMP), stamp);
+  } catch { /* no shared copy: a deleted graft/ then falls back to repo-only */ }
 }
 
 /**
@@ -307,7 +359,9 @@ export function reconcileWiring(
     const onDisk = (deps.wired ?? wiredHostIds)(repo);
     const hosts = [...new Set([...(stamp?.hosts ?? []), ...onDisk])].sort();
     if (hosts.length === 0) return null; // never wired here — not our business
-    const opts = wiringOpts(stamp);
+    // No stamp here: a linked worktree, a deleted graft/, or a fresh clone. Only
+    // the last stays inside the checkout (#711); the others follow the setup.
+    const opts = wiringOpts(stamp ?? inheritedStamp(repo));
     deps.rewrite(repo, hosts, opts, toTrail);
     writeStamp(repo, current, hosts, opts);
     return { from: stamp?.version ?? 'unwired', to: current, hosts, global: opts.global, ...(toTrail ? { switched: true } : {}) };
