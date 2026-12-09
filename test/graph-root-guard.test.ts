@@ -10,7 +10,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -22,6 +22,21 @@ import {
   sameGraphRoot,
   writeFingerprint,
 } from "../src/graph/fingerprint.js";
+import { BRAND_ENV } from "../src/brand.js";
+import { buildGraph } from "../src/graph/build.js";
+import { ensureFreshGraph } from "../src/graph/refresh.js";
+
+/** Runs fn with the brand set as the named binary would set it, then restores. */
+async function underBrand<T>(b: "graft" | "trail", fn: () => T | Promise<T>): Promise<T> {
+  const prev = process.env[BRAND_ENV];
+  process.env[BRAND_ENV] = b;
+  try {
+    return await fn();
+  } finally {
+    if (prev === undefined) delete process.env[BRAND_ENV];
+    else process.env[BRAND_ENV] = prev;
+  }
+}
 
 test("a graph that never recorded a root is not treated as foreign", () => {
   assert.equal(sameGraphRoot(undefined, "/repo"), true);
@@ -136,3 +151,31 @@ test("a symlinked name for the same directory is not a foreign root", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the mismatch note spells the command the way the running name does", async () => {
+  const graft = await underBrand("graft", () => graphRootGuardNote("/repo-a", "/repo-b"));
+  assert.match(graft ?? "", /graft ask <query> \/repo-a/);
+  const trail = await underBrand("trail", () => graphRootGuardNote("/repo-a", "/repo-b"));
+  assert.match(trail ?? "", /trail ask <query> \/repo-a/);
+  assert.doesNotMatch(trail ?? "", /graft ask/);
+});
+
+/** The safety net behind the guard: a refresh that empties a non-empty graph
+ * says so, and names the rebuild command in the running name's spelling. */
+for (const b of ["graft", "trail"] as const) {
+  test(`a refresh that empties the graph says so (${b})`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "graft-fp-empty-"));
+    try {
+      mkdirSync(join(dir, "src"), { recursive: true });
+      writeFileSync(join(dir, "src", "math.ts"), "export function add(a: number, b: number): number {\n  return a + b;\n}\n");
+      await buildGraph(dir);
+      rmSync(join(dir, "src", "math.ts"));
+      const r = await underBrand(b, () => ensureFreshGraph(dir));
+      assert.equal(r.refreshed, true);
+      assert.match(r.note ?? "", /rebuilt the graph to 0 nodes \(was \d+\)/);
+      assert.match(r.note ?? "", new RegExp(`run '${b} build' from`));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}

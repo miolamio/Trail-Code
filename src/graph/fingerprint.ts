@@ -20,6 +20,7 @@
  */
 import { readdirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { cmd } from "../brand.js";
 import { CACHE_DIR } from "../context/node-file.js";
 import { contentHash } from "../util/id.js";
 import { readSourceFile } from "../util/source.js";
@@ -161,7 +162,7 @@ export function graphRootGuardNote(recorded: string | undefined, resolved: strin
   return (
     `graph was built for ${recorded}, not ${resolve(resolved)} — ` +
     `answering from the existing graph; to refresh it, pass its root: ` +
-    `graft ask <query> ${recorded}`
+    `${cmd("graft ask")} <query> ${recorded}`
   );
 }
 

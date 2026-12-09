@@ -6,6 +6,13 @@
   out.** Results from test files now carry a `[test]` label and come after
   the production code, so default output looks different. `--no-tests`
   drops them, and files it leaves out don't count as searched (#862).
+- **A query run from another folder no longer wipes the graph.** `trail ask`
+  pointed at a graph from outside its repo used to rebuild that graph from
+  the wrong files, often down to 0 nodes. The graph now remembers the folder
+  it was built for, answers from the existing graph when a query comes from
+  elsewhere, and says which folder to pass to refresh it. A refresh that
+  still empties a graph now says so. The first query after upgrading
+  rebuilds the graph once (#443).
 
 ## 0.30.5
 

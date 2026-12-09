@@ -381,7 +381,7 @@ export async function ensureFreshGraph(root: string, opts: RefreshOptions = {}):
           drift: drift ?? undefined,
           note:
             `rebuilt the graph to 0 nodes (was ${nodesBefore}) — the sources this root ` +
-            `now contains do not match the graph; restore them or run 'graft build' from ` +
+            `now contains do not match the graph; restore them or run '${cmd("graft build")}' from ` +
             `the root the graph was built for`,
         };
       }
