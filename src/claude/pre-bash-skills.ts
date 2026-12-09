@@ -76,7 +76,7 @@ const namesSaveGate = (cmd: string) => SAVE_GATE.test(cmd) || SAVE_GATE.test(gua
 export function entersSaveGate(cmd: string): boolean {
   if (runsTrailSkillsGate(cmd)) return true;
   if (!namesSaveGate(cmd)) return false;
-  return !quotedDataOnly(cmd, (t) => (namesSaveGate(t) ? true : null));
+  return !quotedDataOnly(cmd, (t) => (namesSaveGate(t) ? true : null), true);
 }
 
 /** How long a yes to the first step of a group covers its later steps. */

@@ -393,9 +393,11 @@ const QUOTED_OPENER = /<<-?[ \t]*(['"])\w{1,64}\1(?=[\s;&|)]|$)/g;
  * then run). No subshell, group, loop or function; no substitution but a literal `$(cat <<'EOF' …)`; every heredoc
  * behind a quoted opener, so its body is literal. No redirect of any kind (`>`, `>>`, `<`, `2>&1`) and no flag that
  * writes a file, so a quoted name is never a file written, copied or read into one. Anything else is not proved, and
- * the caller keeps its old answer.
+ * the caller keeps its old answer. `gh` (its core verbs, GH_WORDS, and no `--`) counts as a data program only when
+ * `gh` is set: the save gate, as the switch guard reads it. Not for the hook guard, where a gh flag can write a named
+ * file (`gh release download -O …`).
  */
-export function quotedDataOnly<T>(cmd: string, hitOf: (text: string) => T | null): boolean {
+export function quotedDataOnly<T>(cmd: string, hitOf: (text: string) => T | null, gh = false): boolean {
   const s = String(cmd ?? '');
   if (s.length > 64 * 1024 || /<<</.test(s) || /[<>]\(/.test(s)) return false;
   // Every `<<` is a quoted opener.
@@ -410,7 +412,8 @@ export function quotedDataOnly<T>(cmd: string, hitOf: (text: string) => T | null
     if (plain === null || /\$\(|`/.test(plain.replace(/'[^']*'/g, "''"))) return false;
     const w = words(plain);
     const prog = w[0] ?? '';
-    if (!DATA_PROGRAMS.test(prog) || w.some((x) => RENAMES.test(x) || x.startsWith('('))) return false;
+    const ghData = gh && prog === 'gh' && GH_WORDS.test(w[1] ?? '') && !w.some((x) => dequote(x) === '--');
+    if (!(DATA_PROGRAMS.test(prog) || ghData) || w.some((x) => RENAMES.test(x) || x.startsWith('('))) return false;
     // A redirect writes, copies or reads a file the quoted name may be (`echo x > 'trail-hooks.cjs'`).
     if (/[<>]/.test(unquotedText(plain).replace(/<<-?/g, ''))) return false;
     const d = w.map(dequote);

@@ -367,3 +367,8 @@ test('inert report/search/message data answer null; indirection and wrong shapes
     [`gh user 'trail ${phrase}'`, 'skills-on'],
   ] as const) assert.equal(agentGuard(cmd)?.hit, hit, cmd);
 });
+
+// TRL-21: gh is data to the switch guard and the save gate, never to the hook guard: a gh flag can write a named file.
+test('a gh call naming a hook script is still the hook guard\'s business', () => {
+  assert.equal(agentGuard("gh release download v1 -O '.claude/helpers/trail-hooks.cjs'")?.hit, 'hook-script');
+});
