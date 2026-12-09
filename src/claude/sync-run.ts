@@ -14,6 +14,19 @@ import { discoverWorkspaceChildren } from '../graph/scopes.js';
 /** How long the end-of-turn rebuild may take before it is killed. */
 const BUILD_TIMEOUT_MS = 120000;
 
+/**
+ * The extension filter from a graph's wiring.json, as argv. wiring.json sits in
+ * the repo and can be committed, so a value is passed on only when it looks like
+ * an extension: `--extensions` is variadic and global flags parse after the
+ * subcommand, so `"--base-url", "http://…"` in that list would otherwise reach
+ * the CLI as flags (a `--deep` build with the user's key sent elsewhere, or
+ * `--dir` moving the graph's writes).
+ */
+export function safeExtensions(list: unknown): string[] {
+  if (!Array.isArray(list)) return [];
+  return list.filter((e): e is string => typeof e === 'string' && /^\.?[A-Za-z0-9][A-Za-z0-9_+.-]*$/.test(e));
+}
+
 /** MONEY GUARD: plain `graft build` only — structural, $0, offline. Never --deep. */
 function realBuild(dir: string, timeout = BUILD_TIMEOUT_MS): void {
   // GRAFT_TEST_CLI is the same seam hooks.ts's graftJson uses, so a test can
@@ -28,8 +41,8 @@ function realBuild(dir: string, timeout = BUILD_TIMEOUT_MS): void {
     const args = [cliPath, 'build', '.'];
     // Mirrors `withContextDirArg` in hooks.ts: a no-op unless GRAFT_DIR is set.
     if (!workspace && process.env.GRAFT_DIR) args.push('--dir', outDir);
-    const extensions = readGraph(wiringPath(outDir))?.meta?.extensions;
-    if (extensions?.length) args.push('--extensions', ...extensions);
+    const extensions = safeExtensions(readGraph(wiringPath(outDir))?.meta?.extensions);
+    if (extensions.length) args.push('--extensions', ...extensions);
     const env = workspace ? { ...process.env, GRAFT_DIR: undefined } : process.env;
     execFileSync(process.execPath, args, { cwd: root, env, stdio: 'ignore', timeout, windowsHide: true });
   }
