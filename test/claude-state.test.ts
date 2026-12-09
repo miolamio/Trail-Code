@@ -1,14 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, existsSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   emptyStats, readStats, writeStats, patchStats,
   readSession, writeSession, acquireLock, releaseLock, cacheDir, LOCK_STALE_MS, writeJsonAtomic,
 } from '../src/claude/state.js';
-import { LOCK_MAX_MS, lockHeldByOther, lockHeldIn } from '../src/util/state.js';
+import { LOCK_GRACE_MS, LOCK_MAX_MS, lockHeldByOther, lockHeldIn } from '../src/util/state.js';
 
 function fresh(): string { return mkdtempSync(join(tmpdir(), 'graft-state-')); }
 
@@ -85,9 +85,18 @@ test('lockHeldByOther: another live process, not this one or its parent', () => 
   assert.equal(lockHeldByOther(cacheDir(d)), false, 'our own lock');
   lockOf(d, process.ppid, 0);
   assert.equal(lockHeldByOther(cacheDir(d)), false, 'our parent: sync-run holding it for its build');
-  const other = spawnSync(process.execPath, ['-e', '']); // gone, but its fresh lock is still another's
-  lockOf(d, other.pid!, 0);
-  assert.equal(lockHeldByOther(cacheDir(d)), true);
+  const live = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 4000)']);
+  try {
+    lockOf(d, live.pid!, 0);
+    assert.equal(lockHeldByOther(cacheDir(d)), true, 'another live process is building — wait');
+  } finally {
+    live.kill();
+  }
+  const gone = spawnSync(process.execPath, ['-e', '']); // already exited
+  lockOf(d, gone.pid!, 0);
+  assert.equal(lockHeldByOther(cacheDir(d)), true, 'a fresh lock naming a dead pid may be mid-handoff to sync-run — wait');
+  lockOf(d, gone.pid!, LOCK_GRACE_MS + 1000);
+  assert.equal(lockHeldByOther(cacheDir(d)), false, 'past the grace a dead owner holds nothing — take over instead of waiting (#635)');
 });
 
 test('writeJsonAtomic leaves no scratch file behind when the write fails', () => {
@@ -113,4 +122,51 @@ test('writeJsonAtomic leaves no scratch file behind when the write fails', () =>
     [],
     'no .tmp residue',
   );
+});
+
+/*
+ * Issue #635: the host SIGKILLs a prompt hook mid-rebuild; the lock file
+ * survives naming a pid that no longer exists, and the old five-minute floor
+ * made every query wait it out. A dead owner now loses the lock once
+ * LOCK_GRACE_MS passes. The grace must not be zero: the Stop hook takes the
+ * lock, spawns a detached sync-run and exits, and until sync-run rewrites the
+ * lock (claimLock) it names the dead hook. Taking it then starts a second build.
+ */
+test('a fresh lock naming a dead pid is not stolen: the Stop hook → sync-run handoff window', () => {
+  const d = fresh();
+  lockOf(d, deadPid(), 1000); // the Stop hook just exited; sync-run is still starting
+  assert.equal(lockHeldIn(cacheDir(d)), true, 'the handoff keeps the lock');
+  assert.equal(acquireLock(d), false, 'a third process does not start a second build');
+});
+
+test('a lock naming a dead pid is reclaimed once the grace passes, not after five minutes (#635)', () => {
+  const d = fresh();
+  assert.ok(LOCK_GRACE_MS < LOCK_STALE_MS);
+  lockOf(d, deadPid(), LOCK_GRACE_MS + 1000);
+  assert.equal(lockHeldIn(cacheDir(d)), false, 'a dead owner past the grace holds nothing');
+  assert.equal(acquireLock(d), true, 'reclaimed');
+});
+
+test('a young lock with a live pid stays held — the age rule still protects slow builds (#635)', () => {
+  const d = fresh();
+  lockOf(d, process.pid, 1000);
+  assert.equal(lockHeldIn(cacheDir(d)), true);
+  assert.equal(acquireLock(d), false, 'a running build keeps its fresh lock');
+});
+
+test('a lock payload with no readable pid keeps the age rule (#635)', () => {
+  // No pid to interrogate: age alone must decide, both ways. The garbage
+  // payload goes in first and the mtime is backdated after, so the write
+  // itself does not reset the age.
+  const d = fresh();
+  const young = lockOf(d, process.pid, 1000);
+  writeFileSync(young, 'not json at all');
+  assert.equal(lockHeldIn(cacheDir(d)), true, 'young garbage stays held');
+
+  const d2 = fresh();
+  const old = lockOf(d2, process.pid, LOCK_STALE_MS + 1000);
+  writeFileSync(old, 'not json at all');
+  const t = (Date.now() - LOCK_STALE_MS - 1000) / 1000;
+  utimesSync(old, t, t);
+  assert.equal(lockHeldIn(cacheDir(d2)), false, 'old garbage is reclaimable');
 });

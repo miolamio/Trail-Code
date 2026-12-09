@@ -6,6 +6,11 @@
   out.** Results from test files now carry a `[test]` label and come after
   the production code, so default output looks different. `--no-tests`
   drops them, and files it leaves out don't count as searched (#862).
+- **A killed hook no longer holds up queries for five minutes.** When a
+  hook is killed mid-rebuild, its sync lock is now taken over after 30
+  seconds instead of five minutes, so the next query rebuilds rather than
+  waiting and answering from a stale graph. The 30 seconds cover the
+  moment the Stop hook hands its lock to the background sync (#861).
 
 ## 0.30.5
 
