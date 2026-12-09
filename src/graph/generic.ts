@@ -349,10 +349,14 @@ function extractDartImports(root: TsNode, rel: string, rawEdges: RawEdge[]): voi
       rawEdges.push({ source: rel, relation: "imports", specifier, file: rel });
       return;
     }
-    for (const child of node.namedChildren) visit(child);
+    for (let i = 0; i < (node.namedChildCount ?? 0); i++) {
+      const child = node.namedChild?.(i);
+      if (child) visit(child);
+    }
   }
-  for (const node of root.namedChildren) {
-    if (node.type === "import_or_export" || node.type === "part_directive") visit(node);
+  for (let i = 0; i < (root.namedChildCount ?? 0); i++) {
+    const node = root.namedChild?.(i);
+    if (node && (node.type === "import_or_export" || node.type === "part_directive")) visit(node);
   }
 }
 
