@@ -6,6 +6,13 @@
   out.** Results from test files now carry a `[test]` label and come after
   the production code, so default output looks different. `--no-tests`
   drops them, and files it leaves out don't count as searched (#862).
+- **A fresh clone no longer rewrites your machine-wide agent settings.**
+  When a checkout was never set up with `trail init`, the automatic refresh
+  after an upgrade now stays inside the checkout and leaves
+  `~/.claude/settings.json` and `~/.codex` alone. Run `trail init` in a
+  clone to get the machine-wide wiring. Worktrees of a repo that was set up,
+  and checkouts whose `graft/` folder was deleted, keep refreshing it as
+  before (#878).
 - **Your own Claude Code hooks survive when they share a group with
   trail's.** `trail init`, upkeep and uninstall used to drop a whole hook
   group in `.claude/settings.json` if one command in it was trail's, taking
