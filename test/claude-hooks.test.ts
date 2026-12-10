@@ -5,14 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { underGraft, main, lastFileScopeHint, promptAskTimeout, graftStatuslineWired } from '../src/claude/hooks.js';
 import { readStats, readSession } from '../src/claude/state.js';
-import { runSync } from '../src/claude/sync-run.js';
+import { runSync, syncBackoffMs, SYNC_BACKOFF_BASE_MS, SYNC_BACKOFF_MAX_MS } from '../src/claude/sync-run.js';
 import { buildGraph } from '../src/graph/build.js';
 import { fingerprintPath, writeFingerprint } from '../src/graph/fingerprint.js';
 import { writeWorkspace } from '../src/graph/workspace.js';
 import { runStaleCount } from '../src/claude/stale-count-run.js';
 import { savingsLine } from '../src/context/savings.js';
 import { CI_ENV_VARS } from '../src/telemetry/gate.js';
-import { writeStats, emptyStats, acquireLock, resolveContextDir } from '../src/claude/state.js';
+import { writeStats, emptyStats, acquireLock, resolveContextDir, patchStats, syncBackingOff } from '../src/claude/state.js';
 
 test('underGraft detects edits inside graft/', () => {
   assert.equal(underGraft('/repo', '/repo/graft/x.md'), true);
@@ -190,7 +190,7 @@ test('runSync clears syncing even if build throws (money-safe failure)', () => {
   runSync(d, () => { throw new Error('build failed'); });
   const s = readStats(d)!;
   assert.equal(s.syncing, false);
-  assert.equal(s.dirty, true, 'stays dirty so the bar keeps ⚠ and it retries next turn');
+  assert.equal(s.dirty, true, 'stays dirty so the bar keeps ⚠ and it retries after the backoff');
   assert.equal(acquireLock(d), true, 'lock always released');
 });
 
@@ -201,9 +201,104 @@ test('runSync stays dirty when build succeeds but wiring is unreadable', () => {
   runSync(d, () => { /* build "succeeds" but writes no wiring.json */ });
   const s = readStats(d)!;
   assert.equal(s.syncing, false);
-  assert.equal(s.dirty, true, 'unreadable wiring → stay dirty, retry next turn');
+  assert.equal(s.dirty, true, 'unreadable wiring → stay dirty, retry after the backoff');
   assert.equal(s.syncedAt, null, 'not marked synced');
   assert.equal(acquireLock(d), true, 'lock released');
+});
+
+// ── a failed sync backs off instead of rebuilding every turn ───────────────
+//
+// A Stop hook fires once per turn in every open session, so "stay dirty and
+// retry next turn" only decays if something makes the next turn too early to
+// be worth it. The reported failure was a build that timed out over and over:
+// ~0.8 core and 2.5 GB resident, forever, with stats showing syncedAt null and
+// nothing to say why.
+
+test('a failed sync records the reason and a retry deadline instead of only staying dirty', () => {
+  const d = mkdtempSync(join(tmpdir(), 'graft-sync-'));
+  writeStats(d, { ...emptyStats(), dirty: true, syncing: true });
+  acquireLock(d);
+  const before = Date.now();
+  runSync(d, () => { throw new Error('Command failed: node build.js\n    at ChildProcess'); });
+  const s = readStats(d)!;
+  assert.equal(s.dirty, true, 'the graph really is stale, so the bar keeps warning');
+  assert.equal(s.syncing, false, 'never left wedged as syncing');
+  assert.equal(s.syncedAt, null);
+  assert.equal(s.syncFailures, 1);
+  assert.equal(s.syncError, 'Command failed: node build.js', 'one bounded line, not the whole stack');
+  assert.ok(s.syncRetryAt, 'a failed sync names when it may try again');
+  const wait = Date.parse(s.syncRetryAt!) - before;
+  assert.ok(wait >= SYNC_BACKOFF_BASE_MS - 5000 && wait <= SYNC_BACKOFF_BASE_MS + 5000,
+    `first retry waits about ${SYNC_BACKOFF_BASE_MS}ms, got ${wait}`);
+});
+
+test('the backoff doubles per consecutive failure and is capped', () => {
+  assert.equal(syncBackoffMs(1), SYNC_BACKOFF_BASE_MS);
+  assert.equal(syncBackoffMs(2), SYNC_BACKOFF_BASE_MS * 2);
+  assert.equal(syncBackoffMs(3), SYNC_BACKOFF_BASE_MS * 4);
+  assert.equal(syncBackoffMs(4), SYNC_BACKOFF_BASE_MS * 8);
+  assert.equal(syncBackoffMs(20), SYNC_BACKOFF_MAX_MS, 'capped, and an absurd failure count cannot overflow past it');
+  assert.equal(syncBackoffMs(1000), SYNC_BACKOFF_MAX_MS);
+});
+
+test('consecutive failures deepen the recorded deadline, and a success clears all of it', () => {
+  const d = mkdtempSync(join(tmpdir(), 'graft-sync-'));
+  writeStats(d, { ...emptyStats(), dirty: true, syncing: true });
+  acquireLock(d);
+  runSync(d, () => { throw new Error('boom'); });
+  acquireLock(d);
+  runSync(d, () => { throw new Error('boom'); });
+  const twice = readStats(d)!;
+  assert.equal(twice.syncFailures, 2, 'the second failure is counted, not merged into the first');
+  assert.ok(Date.parse(twice.syncRetryAt!) - Date.now() > SYNC_BACKOFF_BASE_MS,
+    'the second failure waits longer than the first');
+
+  acquireLock(d);
+  mkdirSync(join(d, 'graft', '.graph'), { recursive: true });
+  runSync(d, () => writeFileSync(join(d, 'graft', '.graph', 'wiring.json'),
+    JSON.stringify({ meta: { nodeCount: 1, edgeCount: 0, languages: [] }, nodes: [], edges: [] })));
+  const fixed = readStats(d)!;
+  assert.equal(fixed.dirty, false);
+  assert.equal(fixed.syncFailures, 0, 'a success resets the count, so the next edit is served immediately');
+  assert.equal(fixed.syncError, null);
+  assert.equal(fixed.syncRetryAt, null);
+});
+
+test('syncBackingOff only holds inside the window, and a corrupt deadline does not wedge the graph forever', () => {
+  const base = { ...emptyStats(), dirty: true };
+  assert.equal(syncBackingOff(base), false, 'never failed: no backoff');
+  assert.equal(syncBackingOff({ ...base, syncRetryAt: new Date(Date.now() + 60_000).toISOString() }), true);
+  assert.equal(syncBackingOff({ ...base, syncRetryAt: new Date(Date.now() - 1_000).toISOString() }), false,
+    'the window has passed: retry now');
+  assert.equal(syncBackingOff({ ...base, syncRetryAt: 'not a date' }), false, 'unparseable is treated as no backoff');
+  assert.equal(syncBackingOff({ ...base, syncRetryAt: 'not a date' }, 0), false);
+});
+
+test('a backed-off dirty graph does not spawn a sync, and does again once the window passes', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'graft-hooks-backoff-'));
+  mkdirSync(join(d, 'graft', '.graph'), { recursive: true });
+  writeFileSync(join(d, 'graft', '.graph', 'wiring.json'),
+    JSON.stringify({ meta: { nodeCount: 0, edgeCount: 0, languages: [] }, nodes: [], edges: [] }));
+  const syncRun = join(d, 'sync-run-stub.js');
+  writeFileSync(syncRun, '// test stub: spawned as a detached no-op child\n');
+  process.env.CLAUDE_PROJECT_DIR = d;
+  process.env.GRAFT_TEST_SYNC_RUN = syncRun;
+  try {
+    writeStats(d, { ...emptyStats(), dirty: true, syncing: false, syncFailures: 1,
+      syncError: 'build timed out', syncRetryAt: new Date(Date.now() + SYNC_BACKOFF_BASE_MS).toISOString() });
+    await runWithStdin(JSON.stringify({ session_id: 'b1' }), () => main('stop'));
+    assert.equal(readStats(d)!.syncing, false, 'inside the backoff window: no build spawned');
+    assert.equal(existsSync(join(d, 'graft', '.cache', '.sync.lock')), false, 'the lock is never even taken');
+
+    // Window elapsed → the next turn is served again.
+    patchStats(d, { syncRetryAt: new Date(Date.now() - 1_000).toISOString() });
+    await runWithStdin(JSON.stringify({ session_id: 'b1' }), () => main('stop'));
+    assert.equal(readStats(d)!.syncing, true, 'once the window has passed, the turn rebuilds');
+    assert.equal(existsSync(join(d, 'graft', '.cache', '.sync.lock')), true, 'lock taken for the rebuild');
+  } finally {
+    delete process.env.GRAFT_TEST_SYNC_RUN;
+    delete process.env.CLAUDE_PROJECT_DIR;
+  }
 });
 
 test('runSync clears dirty after a workspace sync writes workspace.json', () => {
@@ -212,13 +307,17 @@ test('runSync clears dirty after a workspace sync writes workspace.json', () => 
   writeWorkspace(d, { version: 1, children: ['api', 'web'] }, resolveContextDir(d));
   const stub = join(d, 'build-stub.cjs');
   writeFileSync(stub, '');
-  writeStats(d, { ...emptyStats(), dirty: true, syncing: true, staleCount: 2 });
+  writeStats(d, { ...emptyStats(), dirty: true, syncing: true, staleCount: 2,
+    syncFailures: 3, syncError: 'boom', syncRetryAt: new Date(Date.now() - 1_000).toISOString() });
   acquireLock(d);
   process.env.GRAFT_TEST_CLI = stub;
   try {
     runSync(d);
     const s = readStats(d)!;
     assert.equal(s.dirty, false, 'a workspace parent has no wiring.json; workspace.json is its index');
+    assert.equal(s.syncFailures, 0, 'a workspace sync that works clears the backoff too');
+    assert.equal(s.syncError, null);
+    assert.equal(s.syncRetryAt, null);
     assert.equal(s.syncing, false);
     assert.ok(s.syncedAt);
     assert.equal(acquireLock(d), true, 'lock released');

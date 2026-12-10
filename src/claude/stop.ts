@@ -18,7 +18,7 @@ import { spawn } from 'node:child_process';
 import { claudeScriptPath } from './paths.js';
 import { emitHook, payloadSessionId } from './hook-io.js';
 import { stopPart } from './skills-wiring.js';
-import { acquireLock, patchStats, readSession, readStats, writeSession, type SessionState } from './state.js';
+import { acquireLock, patchStats, readSession, readStats, syncBackingOff, writeSession, type SessionState } from './state.js';
 import { catchUpTranscript, hasSavingsTally, type TranscriptCatchUp } from './tally.js';
 import { detectHost } from '../trace/host.js';
 import { hookCursorPath } from '../trace/state.js';
@@ -243,7 +243,10 @@ function startSync(dir: string): void {
     const syncRun = process.env.GRAFT_TEST_SYNC_RUN ?? claudeScriptPath('sync-run.js');
     if (!existsSync(syncRun)) return;
     const stats = readStats(dir);
-    if (stats?.dirty && acquireLock(dir)) {
+    // `dirty` alone means "rebuild on the next turn" — which, for a build that
+    // keeps failing or timing out, is every turn in every session on the machine.
+    // A recorded failure buys a decaying retry instead (sync-run.ts).
+    if (stats?.dirty && !syncBackingOff(stats) && acquireLock(dir)) {
       patchStats(dir, { syncing: true });
       const child = spawn(process.execPath, [syncRun, dir], { detached: true, stdio: 'ignore', windowsHide: true });
       child.unref();

@@ -255,3 +255,12 @@ test('renderStatusline shows tokens alone until a turn has been billed', () => {
   assert.match(line, /~100,000 tok saved/);
   assert.doesNotMatch(line, /\$/);
 });
+
+test('a failed sync names its reason on the second line, and a healthy graph shows none', () => {
+  const failed = { ...emptyStats(), nodeCount: 3, edgeCount: 1, dirty: true, staleCount: 1,
+    syncFailures: 2, syncError: 'build timed out', syncRetryAt: new Date(Date.now() + 60_000).toISOString() };
+  const lines = renderStatusline(failed, null, { ctxPct: null }).map(strip);
+  assert.match(lines[1] ?? '', /sync: build timed out/);
+  const healthy = renderStatusline({ ...emptyStats(), nodeCount: 3, edgeCount: 1 }, null, { ctxPct: null }).map(strip);
+  assert.equal(healthy.join('\n').includes('sync:'), false, 'no failure, no segment: the bar is unchanged');
+});

@@ -156,7 +156,9 @@ export function parseDepth<T>(lang: Language, source: string, use: (root: Syntax
     tree = parser.parse(input);
   } catch (err) {
     // A trap inside the grammar can leave the parser mid-parse: the next file
-    // gets a fresh one.
+    // gets a fresh one. Free the old one first, since it lives in the WASM heap
+    // and nothing else would; a delete() that throws means the runtime is gone.
+    try { parser?.delete(); } catch { /* nothing left to free */ }
     parser = null;
     throw new Error(`${lang} grammar threw: ${message(err)}`);
   }

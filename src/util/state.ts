@@ -19,6 +19,14 @@ export interface Stats {
   totalCount: number; readyCount: number;
   staleCount: number; dirty: boolean; syncing: boolean;
   syncedAt: string | null; lastFile: string | null;
+  /** Consecutive failed background syncs for this project; 0 after a success. */
+  syncFailures: number;
+  /** Why the last sync failed — one bounded line, or null when the last one worked.
+   *  A graph pinned at `dirty` with nothing to read is indistinguishable from a
+   *  slow build, and that ambiguity is what made a retry storm invisible. */
+  syncError: string | null;
+  /** ISO instant before which no new sync is attempted; null when none is pending. */
+  syncRetryAt: string | null;
 }
 
 export const LOCK_STALE_MS = 300000;
@@ -27,6 +35,12 @@ export const LOCK_STALE_MS = 300000;
  * first build gets 10 minutes, `graph/refresh.ts`), so a build that is still running
  * keeps its lock. */
 export const LOCK_MAX_MS = 15 * 60_000;
+/** How long a lock naming a dead pid is still honoured. The Stop hook takes the lock
+ * with its own pid, spawns a detached `sync-run` and exits; the lock names the dead
+ * hook until `sync-run` starts up and rewrites it (`claimLock`). Without this grace a
+ * third process would take the lock in that gap and start a second build. Short
+ * enough that a SIGKILLed hook's lock stops blocking queries within seconds (#635). */
+export const LOCK_GRACE_MS = 30_000;
 
 /** How long a background-upkeep claim (#833: the cross-process once-per-window
  * file for `_update-check` / `_telemetry-flush`) blocks rivals. Longer than any
@@ -36,7 +50,25 @@ export const UPKEEP_CLAIM_STALE_MS = 10 * 60_000;
 
 export function emptyStats(): Stats {
   return { nodeCount: 0, edgeCount: 0, languages: [], totalCount: 0, readyCount: 0,
-    staleCount: 0, dirty: false, syncing: false, syncedAt: null, lastFile: null };
+    staleCount: 0, dirty: false, syncing: false, syncedAt: null, lastFile: null,
+    syncFailures: 0, syncError: null, syncRetryAt: null };
+}
+
+/**
+ * Is a failed sync still inside its backoff window?
+ *
+ * A `Stop` hook fires once per turn in every open session, so "stay dirty and
+ * retry" is a promise the hook can only keep by rebuilding on the next turn —
+ * forever, when the rebuild is what keeps failing. The backoff is what turns
+ * that loop into a decaying one, and it is wall-clock rather than turn-counted
+ * precisely because the damage scales with how many sessions are open: only a
+ * clock bounds the aggregate attempt rate, and it needs no write on the turns
+ * that are being skipped.
+ */
+export function syncBackingOff(s: Stats, now = Date.now()): boolean {
+  if (!s.syncRetryAt) return false;
+  const at = Date.parse(s.syncRetryAt);
+  return Number.isFinite(at) && at > now;
 }
 
 /**
@@ -266,7 +298,7 @@ export function lockHeldIn(cache: string): boolean {
 /**
  * Put this process's pid in a lock it was handed. `claude/sync-run.ts` runs the build
  * for whoever took the lock and then exited, so the lock must name the process that
- * is actually building, or it reads as abandoned once LOCK_STALE_MS passes.
+ * is actually building, or it reads as abandoned once LOCK_GRACE_MS passes.
  */
 export function claimLock(d: string): void {
   try { writeFileSync(join(cacheDir(d), LOCK_FILE), JSON.stringify({ pid: process.pid, at: new Date().toISOString() })); } catch { /* the age rule still covers it */ }
@@ -284,18 +316,24 @@ export function lockHeldByOther(cache: string): boolean {
 }
 
 /**
- * A lock is reclaimable when its owner is gone and it is older than LOCK_STALE_MS, or
- * when it is older than LOCK_MAX_MS whoever holds it. Age alone used to be enough, so a
- * first build past five minutes on a slow laptop lost its lock to the next query, which
- * started a second full build beside it, and five minutes later a third.
+ * A lock is reclaimable when its owner is gone and it is older than LOCK_GRACE_MS:
+ * a SIGKILLed hook leaves a fresh lock naming a dead pid, and the old five-minute
+ * floor made every query wait it out and answer from a stale graph (#635). The short
+ * grace covers the Stop hook → sync-run handoff, where the lock briefly names the
+ * exited hook (see LOCK_GRACE_MS). The age rules still bound live owners: a slow
+ * first build keeps its lock past LOCK_STALE_MS, and any lock past LOCK_MAX_MS
+ * yields whoever holds it (the pid may be a new process that got a dead owner's
+ * number). A payload with no readable pid keeps the old age rule, since there is
+ * nothing to interrogate.
  */
 function lockStale(p: string): boolean {
   let age: number;
   try { age = Date.now() - statSync(p).mtimeMs; } catch { return true; }
   if (age >= LOCK_MAX_MS) return true;
-  if (age < LOCK_STALE_MS) return false;
+  if (age < LOCK_GRACE_MS) return false; // a handoff in flight, or a build just started
   const pid = lockPid(p);
-  return pid === null || !pidAlive(pid);
+  if (pid === null) return age >= LOCK_STALE_MS; // unreadable pid: the old age rule
+  return !pidAlive(pid); // a dead owner holds nothing; a live owner keeps the lock until LOCK_MAX_MS
 }
 
 function lockPid(p: string): number | null {
