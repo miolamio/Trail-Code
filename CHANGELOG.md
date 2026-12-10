@@ -6,6 +6,12 @@
   out.** Results from test files now carry a `[test]` label and come after
   the production code, so default output looks different. `--no-tests`
   drops them, and files it leaves out don't count as searched (#862).
+- **Quoted text that only names a Trail command no longer trips the
+  guards.** An `echo`, a commit message or a `git log -S` pattern that
+  mentions `skills add` or a hook script is no longer denied or sent to
+  the save gate. A command that really runs them still is: `bash -c`,
+  `npx -y`, `eval`, and a heredoc whose opener isn't quoted (`<<EOF`, where
+  the shell runs `$(…)` in the body) are caught as before (#854).
 - **`trail build` no longer aborts partway through very large repos.** The
   breadth tier made a new parser for every file and never freed it or its
   syntax tree. Both live in a WASM heap capped at 2 GB, so on a repo of

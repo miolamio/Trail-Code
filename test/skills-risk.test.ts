@@ -212,3 +212,106 @@ test("agent guard: the person's switches and Trail's hook scripts, whatever runs
     'echo "trail skills on"',
   ]) assert.equal(agentGuard(cmd), null, cmd);
 });
+
+// Issue #832: a hook script NAMED inside quoted data is words, never a run —
+// but fed to an interpreter (a pipe) it is the run, unchanged.
+test('a hook file named in quoted data or a commit message leaves the hook unrun (#832)', () => {
+  for (const cmd of [
+    'echo "note: graft-hooks.cjs is only named in this quoted text"',
+    'git commit -m "ship it (message names trail-hooks.cjs)"',
+    'git log -S "graft-hooks.cjs" --oneline',
+  ]) assert.equal(agentGuard(cmd), null, cmd);
+  assert.equal(agentGuard("echo '{}' | node graft-hooks.cjs pre-bash")?.hit, 'hook-script');
+});
+
+// TRL-20: echo, printf and git bookkeeping leave a named hook unrun only when a
+// heredoc body is literal (quoted opener). An unquoted body expands `$(…)` and
+// backticks, so the hook in it runs.
+test('an unquoted heredoc body under git, echo or cat that runs a hook script is the run', () => {
+  const hook = 'node .claude/helpers/trail-hooks.cjs stop';
+  for (const cmd of [
+    `git commit -F - <<EOF\n$(${hook})\nEOF`,
+    `git commit -F - <<EOF\n\`${hook}\`\nEOF`,
+    `echo done <<EOF\n$(${hook})\nEOF`,
+    `printf x <<EOF\n\`${hook}\`\nEOF`,
+    `cat <<EOF\n$(${hook})\nEOF`,
+    `cat <<EOF\n\`${hook}\`\nEOF`,
+    `git grep -O'${hook}' foo`,
+    `git grep -lO'${hook}' foo`,
+    `git grep "-"O'${hook}' foo`,
+    `git grep --open='${hook}' foo`,
+    `bash -c '${hook}'`,
+    `sh -c "${hook}"`,
+    // an unquoted delimiter that starts with a non-word character
+    `git commit -F - <<@X\n$(${hook})\n@X`,
+    `echo done <<.X\n$(${hook})\n.X`,
+    // another segment picks the quoted words up
+    `echo '${hook}'; eval "$_"`,
+    `printf -v X '%s' '${hook}'; eval "$X"`,
+    `echo '${hook}' >&run.sh; sh run.sh`,
+    `env -S '${hook}' echo`,
+  ]) assert.equal(agentGuard(cmd)?.hit, 'hook-script', cmd);
+  for (const cmd of [
+    `git commit -F - <<'EOF'\n$(${hook}) and \`${hook}\`\nEOF`,
+    `echo done <<"EOF"\n$(${hook})\nEOF`,
+  ]) assert.equal(agentGuard(cmd), null, cmd);
+});
+
+// TRL-20: the skills switch in an unquoted heredoc body runs; behind a quoted opener it is words.
+test('a skills switch in an unquoted heredoc body under git, echo or cat is the run', () => {
+  const on = ['trail', 'skills', 'on'].join(' ');
+  for (const cmd of [
+    `git commit -F - <<EOF\n$(${on})\nEOF`,
+    `echo x <<EOF\n\`${on}\`\nEOF`,
+    `cat <<EOF\n$(${on})\nEOF`,
+    `bash -c "${on}"`,
+    `sh -c '${on}'`,
+  ]) assert.equal(agentGuard(cmd)?.hit, 'skills-on', cmd);
+  assert.equal(agentGuard(`git commit -F - <<'EOF'\n$(${on})\nEOF`), null);
+});
+
+// TRL-20 review: a git flag that runs a program, however it is spelled, makes the quoted words a run.
+test('git grep and log run flags bundled, partly quoted or abbreviated make the switch a run', () => {
+  const on = ['trail', 'skills', 'on'].join(' ');
+  for (const cmd of [
+    `git grep -O'${on}' foo`,
+    `git grep -lO'${on}' foo`,
+    `git grep --open='${on}' foo`,
+    `git grep --op='${on}' foo`,
+    `git grep "-"O'${on}' foo`,
+    `git log --ext-dif -S '${on}'`,
+    `git log --text -S '${on}'`,
+    `git log --textconv -S '${on}'`,
+    `git grep -3O'${on}' foo`,
+    `ag --pager '${on}' x`,
+    `ag --pa '${on}' x`,
+    `echo \${~:-'*(e:${on}:)'}`,
+    `echo "\${ ${on}; }"`,
+    `cat =(${on})`,
+    `echo *(e:'${on}':)`,
+  ]) assert.equal(agentGuard(cmd)?.hit, 'skills-on', cmd);
+  for (const cmd of [`git log -S '${on}' --oneline`, `git grep -n '${on}' src`]) assert.equal(agentGuard(cmd), null, cmd);
+});
+
+// TRL-20 review: a quoted name as a redirect target or source is a file written, copied or read into one.
+test('a hook script behind a quoted redirect is still the run', () => {
+  for (const cmd of [
+    "echo x > '.claude/helpers/trail-hooks.cjs'",
+    "printf '' > '.claude/helpers/trail-hooks.cjs'",
+    'cat > "$HOME/.claude/helpers/trail-hooks.cjs" <<\'EOF\'\nmodule.exports = 1;\nEOF',
+    "cat > 'node_modules/@nanonets/graft/dist/claude/pre-bash.js' <<'EOF'\nmodule.exports = 1;\nEOF",
+    "cat '.claude/helpers/trail-hooks.cjs' > /tmp/copy.cjs",
+    "tr a b < '.claude/helpers/trail-hooks.cjs' > /tmp/c.cjs",
+    // a bash 5.3 funsub runs its command, inside double quotes too
+    "echo \"${ node '.claude/helpers/trail-hooks.cjs' stop; }\"",
+    "echo ${ node '.claude/helpers/trail-hooks.cjs' stop; }",
+    // git --output writes the named file
+    "git log -1 --format='format:x' --output=.claude/helpers/trail-hooks.cjs",
+    "git log -1 --format='format:x' --output='.claude/helpers/trail-hooks.cjs'",
+    "git log -1 --format='format:x' --outp=.claude/helpers/trail-hooks.cjs",
+    // zsh's `${~…}` globs the value, so a quoted qualifier runs
+    "echo ${~:-'*(e:node .claude/helpers/trail-hooks.cjs stop:)'}",
+  ]) assert.equal(agentGuard(cmd)?.hit, 'hook-script', cmd);
+  // `--ours` is not `--output`: a checkout of the shim's own version only restores it
+  assert.equal(agentGuard('git checkout --ours -- .claude/helpers/trail-hooks.cjs'), null);
+});

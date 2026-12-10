@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { preBashSkills, SAVE_GATE, SKILLS_ADD, canAskHere } from '../src/claude/pre-bash-skills.js';
+import { entersSaveGate, preBashSkills, runsTrailSkillsGate, SAVE_GATE, SKILLS_ADD, canAskHere } from '../src/claude/pre-bash-skills.js';
 import { gateFilePathFast } from '../src/claude/pre-bash.js';
 import { postBashSkills } from '../src/claude/post-bash.js';
 import { SAVE_GATE_RE, SKILLS_ADD_RE } from '../src/skills/save-parse.js';
@@ -82,6 +82,109 @@ test('J13: with no gate file, a publish is the host\'s own business', async () =
   try {
     assert.equal(await preBashSkills(input(r, RUN2, 'toolu_n1'), r.b.repo, r.env), null);
     assert.equal(existsSync(gateFilePath(r.s.sid, r.env)), false);
+  } finally {
+    done(r.b);
+  }
+});
+
+// Issue #832: quoted data that only names the words — another tool's CLI, a
+// commit message, a heredoc — never enters the save gate or the hook guard.
+test('quoted data that only names the words never answers, and a real gate command still does (#832)', async () => {
+  const r = rig('quoted-data');
+  try {
+    assert.equal(
+      await preBashSkills(input(r, `echo "the other tool's command is: npx skills update"`, 'tq1'), r.b.repo, r.env),
+      null,
+    );
+    assert.equal(
+      await preBashSkills(input(r, 'echo "note: graft-hooks.cjs is only named in this quoted text"', 'tq2'), r.b.repo, r.env),
+      null,
+    );
+    const d = await preBashSkills(input(r, 'trail skills add x --run run-1', 'tq3'), r.b.repo, r.env);
+    assert.ok(d, 'a real trail skills add still answers');
+  } finally {
+    done(r.b);
+  }
+});
+
+// TRL-20: the old text test stays the fallback. A wrapper, an interpreter or an
+// unquoted heredoc (whose `$(…)` and backticks the shell runs) still enters the
+// save gate; only quoted data of a text program, heredocs behind a quoted
+// opener included, stays out.
+test('the save gate still enters for wrappers and unquoted heredocs, and stays out only for literal data', () => {
+  for (const cmd of [
+    'trail skills add x --run run-1',
+    'bash -c "trail skills add x --run run-1"',
+    "sh -c 'trail skills lesson x'",
+    'bash -lc "trail skills update x"',
+    'eval "trail skills add x"',
+    'echo x | xargs trail skills add',
+    'npx -y @trailhq/trail-code skills add x',
+    'npx --yes @nanonets/graft skills add x',
+    'node dist/bin/trail.js skills add x',
+    'echo "$(trail skills add x)"',
+    'git commit -F - <<EOF\n$(trail skills add x)\nEOF',
+    'git commit -F - <<EOF\n`trail skills add x`\nEOF',
+    'echo hi <<EOF\n$(trail skills add x)\nEOF',
+    'echo hi <<EOF\n`trail skills add x`\nEOF',
+    'cat <<EOF\n$(trail skills add x)\nEOF',
+    'cat <<EOF\n`trail skills add x`\nEOF',
+    'cat <<EOF\ntrail skills add x\nEOF',
+    "cat <<'A' <<B\ntrail skills add x\nA\n$(trail skills add y)\nB",
+    // the shell's delimiter differs from a naive scan's: the body ends early and the rest runs
+    "cat <<'EOF'X\nEOFX\ntrail skills add x\nEOF",
+    "cat <<'E''OF'\nEOF\ntrail skills add x\nE''OF",
+    'cat <<@X\n$(trail skills add x)\n@X',
+    // another segment picks the words up, or the data is a program
+    "echo 'trail skills add x'; eval \"$_\"",
+    "printf -v X '%s' 'trail skills add x'; eval \"$X\"",
+    "echo 'trail skills add x' > f.sh; sh f.sh",
+    "echo 'trail skills add x' >&f.sh; sh f.sh",
+    "echo () { eval \"$*\"; }; echo 'trail skills add x'",
+    "echo 'trail skills add'; (sh <<EOF)\ntrail skills add x\nEOF",
+    "awk -f - <<'EOF'\nBEGIN { system(\"trail skills add x\") }\nEOF",
+    "env -S 'trail skills add x' echo",
+    "git grep -lO'trail skills add x' foo",
+    // bash 5.3 funsubs and zsh's process and glob forms run a command
+    "echo \"${ sh -c 'trail skills add x'; }\"",
+    "echo ${ sh -c 'trail skills add x'; }",
+    "echo \"${| sh -c 'trail skills add x'; }\"",
+    "cat =(sh -c 'trail skills add x')",
+    "echo *(e:'trail skills add x':)",
+    // zsh's `${~…}` globs the value, so a quoted qualifier runs
+    "echo ${~:-'*(e:trail skills add x:)'}",
+    "echo ${~${:-'*(e:trail skills add x:)'}}",
+    "echo $~X 'trail skills add x'",
+  ]) assert.equal(entersSaveGate(cmd), true, cmd);
+  for (const cmd of [
+    `echo "the other tool's command is: npx skills update"`,
+    'git commit -m "docs: explain trail skills add"',
+    "grep -rn 'skills add' src",
+    "git commit -F - <<'EOF'\n$(trail skills add x) and `trail skills add y`\nEOF",
+    'cat <<"EOF"\n$(trail skills add x)\nEOF',
+    'git status',
+    // the words past the verb stay inside one quoted argument: data, not a run
+    'git commit -m "docs: explain trail skills add x"',
+    'echo "please run trail skills add x first"',
+  ]) assert.equal(entersSaveGate(cmd), false, cmd);
+  for (const cmd of ['"trail" skills add x', "tr'ail' 'skills' add x", 'env FOO=1 trail skills "add" x']) {
+    assert.equal(runsTrailSkillsGate(cmd), true, cmd);
+  }
+  for (const cmd of ['git commit -m "docs: explain trail skills add x"', 'echo "please run trail skills add x first"']) {
+    assert.equal(runsTrailSkillsGate(cmd), false, cmd);
+  }
+});
+
+test('a wrapped or heredoc-expanded save still reaches the save gate end to end', async () => {
+  const r = rig('wrapped-save');
+  try {
+    for (const [i, cmd] of [
+      'bash -c "trail skills add x --run run-1"',
+      'npx -y @trailhq/trail-code skills add x --run run-1',
+      'git commit -F - <<EOF\n$(trail skills add x --run run-1)\nEOF',
+    ].entries()) {
+      assert.ok(await preBashSkills(input(r, cmd, `tw${i}`), r.b.repo, r.env), cmd);
+    }
   } finally {
     done(r.b);
   }

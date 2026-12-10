@@ -243,6 +243,11 @@ export function bareCommand(simple: string): string {
   return programWords(String(simple ?? '')).join(' ');
 }
 
+/** The shell words of one simple command, wrappers dropped, each dequoted: `echo "a b"` is `echo`, `a b` (two words). */
+export function commandWords(simple: string): string[] {
+  return programWords(String(simple ?? '')).map((x) => x.replace(/\\\n|["'\\]/g, ''));
+}
+
 /* --------------------------------------------- words only quoted text carries (the agent guard, D89) */
 
 /** Programs that only read or print the text they are given (or read from a pipe), by their bare name: a path or a copy could be anything. No pager (`!` runs a shell). */
@@ -251,12 +256,28 @@ const TEXT_PROGRAMS = /^(?:grep|egrep|fgrep|rg|ag|echo|printf|cat|sed|awk|gawk|m
 const RENAMES = /^(?:alias|function|hash|enable|builtin)$|^[\w.-]+\(\)|^PATH\+?=/;
 /** awk that runs a command (`system(…)`, a pipe, getline, an extension), sed's `e` command or `s///e` flag; flags that run a program. */
 const AWK_RUNS = /system|getline|\||@load/;
+/** Flags that run a program, matched on the dequoted word (`"-"v` is `-v`). git's are `gitRunsFlag`. */
 const RUNS_FLAG: Record<string, RegExp> = {
   rg: /^--(?:pre|hostname-bin)/,
-  git: /^(?:-O|--open-files-in-pager)/,
-  sort: /^--compress/,
+  ag: /^--pa/,
+  sort: /^--co/,
   printf: /^-v/,
 };
+/** A word with its quotes and backslashes gone: how the program reads a flag (`"-"O…` is `-O…`). */
+const dequote = (x: string) => x.replace(/\\\n|["'\\]/g, '');
+/** `word` (before any `=`) is `full` or an abbreviation of it at least `min` characters long, as git's option parser takes it. */
+const abbrevOf = (word: string, full: string, min: number) => word.length >= min && full.startsWith(word);
+/**
+ * A git flag that starts a program or writes a file (`--output=<file>`, `--ou…`): `-O<pager>` alone, bundled (`-lO…`) or partly quoted (`"-"O…`), and
+ * `--open-files-in-pager`, `--ext-diff`, `--textconv` written out or abbreviated (`--op`, `--ext`, `--text`; `--text` is also git's own flag, read as the run to be safe).
+ */
+export function gitRunsFlag(word: string): boolean {
+  const d = dequote(word).split('=')[0]!;
+  return /^-[a-zA-Z0-9]*O/.test(d) || abbrevOf(d, '--output', 4) || abbrevOf(d, '--open-files-in-pager', 4) || abbrevOf(d, '--ext-diff', 5) || abbrevOf(d, '--textconv', 6);
+}
+/** A program's flag that starts another program. */
+const runsFlag = (prog: string, w: string[]) =>
+  prog === 'git' ? w.slice(1).some(gitRunsFlag) : !!RUNS_FLAG[prog] && w.some((x) => RUNS_FLAG[prog]!.test(dequote(x)));
 const SED_RUNS = /(?:^|[;\n{}])\s*[\d$,/]*\s*e(?:[\s;}]|$)|[/|#:,@!%][gpIiMmw\d]{0,8}e[gpIiMm\d]{0,8}\s*(?:[;}\n]|$)/;
 const CAT_HEREDOC = /^\$\(\s*cat\s+<<-?[ \t]*(?:'(\w{1,64})'|"(\w{1,64})"|(\w{1,64}))[ \t]*\n/;
 
@@ -291,7 +312,34 @@ function withoutCatHeredocs(head: string): string | null {
     out += `${head.slice(i, j)}""`;
     i = end + close[0].length;
   }
-  return /`/.test(out) || hasProcessSubstitution(out) ? null : out;
+  if (/`/.test(out) || hasProcessSubstitution(out)) return null;
+  // Any unquoted `(`: zsh's `=(cmd)` and glob qualifiers (`*(e:cmd:)`), a function, a subshell the scan didn't open.
+  if (/\(/.test(unquotedText(out))) return null;
+  // Any `${` not followed by a name or a special parameter: bash 5.3's `${ cmd; }` and `${| cmd; }` (they run cmd, inside
+  // double quotes too), zsh's `${(e)…}` flags and `${~…}` (globs the value, so `*(e:cmd:)` runs); `${x@P}`; zsh's `$~`.
+  if (/\$\{(?![A-Za-z0-9_#?@*!$-])|\$\{[^}]*@P|\$~/.test(outsideSingleQuotes(out))) return null;
+  return out;
+}
+
+/** `text` with its single-quoted and `$'…'` parts blanked; double-quoted text kept, since the shell expands it. One pass. */
+function outsideSingleQuotes(text: string): string {
+  let out = '';
+  let dq = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === '\\') { out += text.slice(i, i + 2); i++; continue; }
+    if (c === '"') { dq = !dq; out += c; continue; }
+    if (!dq && c === "'") { const j = text.indexOf("'", i + 1); out += "''"; i = j < 0 ? text.length : j; continue; }
+    if (!dq && c === '$' && text[i + 1] === "'") {
+      let j = i + 2;
+      while (j < text.length && text[j] !== "'") j += text[j] === '\\' ? 2 : 1;
+      out += "''";
+      i = j;
+      continue;
+    }
+    out += c;
+  }
+  return out;
 }
 
 /** `head` with its quoted text ('…', "…", $'…') blanked: the words the shell splits on its own. One pass. */
@@ -328,6 +376,49 @@ function literalBodies(head: string, bodies: string[]): boolean {
   return !bodies.some((b) => /\$\(|`/.test(b));
 }
 
+/** Programs whose quoted arguments and quoted heredoc bodies are only data, by their bare name (`quotedDataOnly`). */
+const DATA_PROGRAMS = /^(?:echo|printf|grep|egrep|fgrep|rg|git|cat|head|tail|wc|cut|tr|nl|column)$/;
+/** A heredoc opener whose whole word is one quoted run (`<<'EOF'`, `<<-"EOF"`), so the shell and the scanner agree on
+ *  its delimiter and the body is literal. `<<'EOF'X`, `<<'E''OF'`, `<<~'EOF'` and `<<EOF` don't match. */
+const QUOTED_OPENER = /<<-?[ \t]*(['"])\w{1,64}\1(?=[\s;&|)]|$)/g;
+
+/**
+ * Proof that `cmd` runs nothing it names: true only when `hitOf` finds the words in no unquoted text, and every
+ * simple command in it is a data program (DATA_PROGRAMS, by its bare first word) with no flag that starts a program.
+ * Read as a whole, not per segment, so no other segment can pick the words up (`$_`, `printf -v`, a file written
+ * then run). No subshell, group, loop or function; no substitution but a literal `$(cat <<'EOF' …)`; every heredoc
+ * behind a quoted opener, so its body is literal. No redirect of any kind (`>`, `>>`, `<`, `2>&1`) and no flag that
+ * writes a file, so a quoted name is never a file written, copied or read into one. Anything else is not proved, and
+ * the caller keeps its old answer.
+ */
+export function quotedDataOnly<T>(cmd: string, hitOf: (text: string) => T | null): boolean {
+  const s = String(cmd ?? '');
+  if (s.length > 64 * 1024 || /<<</.test(s) || /[<>]\(/.test(s)) return false;
+  // Every `<<` is a quoted opener.
+  const openers = (s.match(/<</g) ?? []).length;
+  if ((s.match(QUOTED_OPENER) ?? []).length !== openers) return false;
+  const { segs } = scan(s);
+  let owned = 0;
+  for (const p of segs) {
+    if (p.group) return false;
+    owned += p.bodies.length;
+    const plain = withoutCatHeredocs(s.slice(p.start, p.end));
+    if (plain === null || /\$\(|`/.test(plain.replace(/'[^']*'/g, "''"))) return false;
+    const w = words(plain);
+    const prog = w[0] ?? '';
+    if (!DATA_PROGRAMS.test(prog) || w.some((x) => RENAMES.test(x) || x.startsWith('('))) return false;
+    // A redirect writes, copies or reads a file the quoted name may be (`echo x > 'trail-hooks.cjs'`).
+    if (/[<>]/.test(unquotedText(plain).replace(/<<-?/g, ''))) return false;
+    const d = w.map(dequote);
+    if (runsFlag(prog, w)) return false;
+    if (prog === 'git' && !/^(?:commit|log)$/.test(d[1] ?? '')) return false;
+    if (hitOf(unquotedText(plain)) !== null) return false;
+  }
+  // Each opener owns one body the scanner gave a segment, except one inside a `$(cat <<'EOF' …)`.
+  const inCat = (s.match(/\$\(\s*cat\s+<</g) ?? []).length;
+  return owned === openers - inCat;
+}
+
 /** The command without its literal heredoc bodies. */
 function outsideLiterals(s: string, segs: Piece[]): string {
   let out = '';
@@ -353,8 +444,7 @@ function textProgram<T>(head: string, bodies: string[], hitOf: (text: string) =>
   const prog = w[0] ?? '';
   if (!TEXT_PROGRAMS.test(prog)) return false;
   if (prog === 'git' && !/^(?:commit|log|grep)$/.test(w[1] ?? '')) return false;
-  const runs = RUNS_FLAG[prog];
-  if (runs && w.some((x) => runs.test(unquote(x)))) return false;
+  if (runsFlag(prog, w)) return false;
   if (/awk$/.test(prog) && AWK_RUNS.test(plain)) return false;
   if (prog === 'sed' && w.slice(1).some((x) => SED_RUNS.test(unquote(x)))) return false;
   return hitOf(unquotedText(plain)) === null;
@@ -423,9 +513,8 @@ export function readsFiles<T>(head: string, bodies: string[], _hitOf: (text: str
   const prog = w[0] ?? '';
   if (!FILE_READERS.test(prog)) return false;
   if (prog === 'git' && !GIT_READS.test(w[1] ?? '')) return false;
-  if (prog === 'git' && w.some((x) => /^--(?:ext-diff|textconv)$/.test(unquote(x)))) return false;
-  const runs = RUNS_FLAG[prog];
-  if (runs && w.some((x) => runs.test(unquote(x)))) return false;
+  // A pager or diff program: `-O` bundled or partly quoted (`-lO…`, `"-"O…`), `--open…` abbreviated.
+  if (runsFlag(prog, w)) return false;
   if (prog === 'sed' && w.slice(1).some((x) => /^-[a-zA-Z]*i|^--in-place/.test(unquote(x)) || SED_RUNS.test(unquote(x)))) return false;
   if (prog === 'sort' && w.some((x) => /^(?:-[a-zA-Z]*o|--output)/.test(unquote(x)))) return false;
   if ((prog === 'less' || prog === 'more') && w.slice(1).some((x) => unquote(x).startsWith('+'))) return false;
@@ -477,6 +566,8 @@ export function hookUnrun<T>(head: string, bodies: string[], hitOf: (text: strin
   const prog = base(w[0] ?? '');
   const args = w.slice(1).map((x) => unquote(x));
   const quietBodies = literalBodies(plain, bodies);
+  // A flag that starts a program (`git grep -O<cmd>`, bundled or quoted, an external diff or textconv) is a run.
+  if (prog === 'git' && w.slice(1).some(gitRunsFlag)) return false;
   if (NEVER_RUNS.test(prog) || (prog === 'git' && GIT_KEEPS.test(args[0] ?? ''))) return !bodies.length && !writesFile(plain);
   if (/^node(?:js)?$/.test(prog) && args.some((a) => a === '--check' || a === '-c')) return !args.some((a) => NODE_RUNS.test(a)) && !bodies.length && !writesFile(plain);
   const inline = inlineScript(w);
