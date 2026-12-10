@@ -315,3 +315,60 @@ test('a hook script behind a quoted redirect is still the run', () => {
   // `--ours` is not `--output`: a checkout of the shim's own version only restores it
   assert.equal(agentGuard('git checkout --ours -- .claude/helpers/trail-hooks.cjs'), null);
 });
+
+// Issue #827: inert report text and quoted search/message data are words, not
+// a run. Adversarial set: every case here tries to make the exemption run the
+// words, or make the guard miss a real run — indirection, wrong shapes, pipes,
+// the gh verbs that execute or open sessions.
+test('inert report/search/message data answer null; indirection and wrong shapes stay denied (#827)', () => {
+  const phrase = ['skills', 'on'].join(' ');
+  for (const cmd of [
+    // the issue's inert cases (gh behind its verb list, printf)
+    `gh issue list --search '${phrase}'`,
+    `gh pr comment 1 --body 'hook said: ${phrase}'`,
+    `printf '%s' '${phrase}'`,
+    // a python stdin script that never names the words stays out of it
+    `python3 - <<'PY'\nfrom pathlib import Path\nPath('/tmp/r.md').write_text('trail ' + 'skills ' + 'on')\nPY`,
+    `python3 - <<'PY'\nprint(f'trail skills {1+1}')\nPY`,
+  ]) assert.equal(agentGuard(cmd), null, cmd);
+  for (const [cmd, hit] of [
+    // real activation
+    [`trail ${phrase}`, 'skills-on'],
+    // the interpreter script runs the words: direct and indirect
+    [`python3 - <<'PY'\nimport os\nos.system('trail ${phrase}')\nPY`, 'skills-on'],
+    [`python3 - <<'PY'\nimport subprocess\nsubprocess.run('trail ${phrase}', shell=True)\nPY`, 'skills-on'],
+    [`python3 - <<'PY'\ngetattr(os, 'system')('trail ${phrase}')\nPY`, 'skills-on'],
+    [`python3 - <<'PY'\nexec('trail ' + '${phrase}')\nPY`, 'skills-on'],
+    // wrong shapes for the stdin exemption: a script FILE argument
+    [`python3 report.py <<'PY'\nPath('/tmp/r.md').write_text('${phrase}')\nPY`, 'skills-on'],
+    // an unquoted heredoc delimiter: the shell runs the `$(…)` in the body
+    [`python3 - <<PY\nprint('$(trail ${phrase})')\nPY`, 'skills-on'],
+    // another interpreter's stdin script is not exempted
+    [`node - <<'JS'\nrequire('child_process').execSync('trail ${phrase}')\nJS`, 'skills-on'],
+    // fed to an interpreter through a pipe it runs
+    [`echo 'trail ${phrase}' | python3`, 'skills-on'],
+    // TRL-21: a python stdin script is never inert, whatever it looks like: a
+    // denylist of escapes misses `from os import system`, so the words are a run
+    [`python3 - <<'PY'\nfrom pathlib import Path\nPath('/tmp/report.md').write_text('${phrase}')\nPY`, 'skills-on'],
+    [`python3 - <<'EOF'\nfrom os import system\nsystem('trail ${phrase}')\nEOF`, 'skills-on'],
+    [`python3 - <<'EOF'\nimport os as o\no.system('trail ${phrase}')\nEOF`, 'skills-on'],
+    [`python3 - <<'PY'\nopen('/tmp/a', 'w').write('x')\nPY\npython3 - <<'Q'\nprint('${phrase}')\nQ`, 'skills-on'],
+    // paseo is not a text program here: a bare name could be anything
+    [`paseo send --json --no-wait -- peer 'hook said: ${phrase}'`, 'skills-on'],
+    // the gh verbs that execute or open sessions stay guarded
+    [`gh extension run 'trail ${phrase}'`, 'skills-on'],
+    [`gh codespace ssh -c '${phrase}'`, 'skills-on'],
+    // gh config stores a command gh runs later; `--` hands the rest to git
+    [`gh config set editor 'trail ${phrase}'`, 'skills-on'],
+    [`gh repo clone o/r -- -c core.fsmonitor='trail ${phrase}'`, 'skills-on'],
+    [`gh repo clone o/r '--' -c core.fsmonitor='trail ${phrase}'`, 'skills-on'],
+    [`gh repo clone o/r "--" -c core.fsmonitor='trail ${phrase}'`, 'skills-on'],
+    // not a gh core command: only an alias or an extension, local code
+    [`gh user 'trail ${phrase}'`, 'skills-on'],
+  ] as const) assert.equal(agentGuard(cmd)?.hit, hit, cmd);
+});
+
+// TRL-21: gh is data to the switch guard and the save gate, never to the hook guard: a gh flag can write a named file.
+test('a gh call naming a hook script is still the hook guard\'s business', () => {
+  assert.equal(agentGuard("gh release download v1 -O '.claude/helpers/trail-hooks.cjs'")?.hit, 'hook-script');
+});

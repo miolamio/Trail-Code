@@ -175,6 +175,22 @@ test('the save gate still enters for wrappers and unquoted heredocs, and stays o
   }
 });
 
+// TRL-21: the save gate reads gh as the switch guard does: its core verbs carry quoted data; anything else enters.
+test('gh core verbs carry the gate verbs as data; other gh calls still enter the save gate', () => {
+  for (const cmd of [
+    "gh issue create --title 'trail skills add x is broken'",
+    'gh pr comment 1 --body "run trail skills add x first"',
+  ]) assert.equal(entersSaveGate(cmd), false, cmd);
+  for (const cmd of [
+    "gh extension run 'trail skills add x'",
+    "gh config set editor 'trail skills add x'",
+    "gh user 'trail skills add x'",
+    "gh repo clone o/r -- -c core.fsmonitor='trail skills add x'",
+    "gh repo clone o/r '--' -c core.fsmonitor='trail skills add x'",
+    "gh issue view 1 > 'trail skills add x'",
+  ]) assert.equal(entersSaveGate(cmd), true, cmd);
+});
+
 test('a wrapped or heredoc-expanded save still reaches the save gate end to end', async () => {
   const r = rig('wrapped-save');
   try {

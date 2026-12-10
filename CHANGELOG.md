@@ -12,6 +12,11 @@
   the save gate. A command that really runs them still is: `bash -c`,
   `npx -y`, `eval`, and a heredoc whose opener isn't quoted (`<<EOF`, where
   the shell runs `$(…)` in the body) are caught as before (#854).
+- **`gh` arguments are words to the guard too.** A search, title or body
+  quoted to `gh issue`, `gh pr` and other `gh` commands that only send text
+  no longer trips the switch guard. `gh codespace`, `gh extension`,
+  `gh config` and anything after `--` stay guarded, and so does a Python
+  script fed on stdin, even one that only writes a report (#855).
 - **`trail build` no longer aborts partway through very large repos.** The
   breadth tier made a new parser for every file and never freed it or its
   syntax tree. Both live in a WASM heap capped at 2 GB, so on a repo of

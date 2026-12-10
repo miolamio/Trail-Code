@@ -251,7 +251,11 @@ export function commandWords(simple: string): string[] {
 /* --------------------------------------------- words only quoted text carries (the agent guard, D89) */
 
 /** Programs that only read or print the text they are given (or read from a pipe), by their bare name: a path or a copy could be anything. No pager (`!` runs a shell). */
-const TEXT_PROGRAMS = /^(?:grep|egrep|fgrep|rg|ag|echo|printf|cat|sed|awk|gawk|mawk|nawk|git|head|tail|wc|sort|uniq|cut|tr|nl|column)$/;
+const TEXT_PROGRAMS = /^(?:grep|egrep|fgrep|rg|ag|echo|printf|cat|sed|awk|gawk|mawk|nawk|git|head|tail|wc|sort|uniq|cut|tr|nl|column|gh)$/;
+/** `gh` subcommands whose quoted arguments are data, never a local run. The remote-session and
+ *  extension-running ones (`codespace`, `extension`) stay guarded, and so does `config` (`gh config set editor`
+ *  or `pager` stores a command gh runs later). A `--` hands the words after it to git (`gh repo clone r -- -c …`). */
+const GH_WORDS = /^(?:issue|pr|repo|release|api|gist|search|label|run|workflow|browse|auth|cache|org|project|ruleset|secret|variable|ssh-key|gpg-key|status)$/;
 /** Words that change what a bare program name runs: an alias, a function, PATH. */
 const RENAMES = /^(?:alias|function|hash|enable|builtin)$|^[\w.-]+\(\)|^PATH\+?=/;
 /** awk that runs a command (`system(…)`, a pipe, getline, an extension), sed's `e` command or `s///e` flag; flags that run a program. */
@@ -389,9 +393,11 @@ const QUOTED_OPENER = /<<-?[ \t]*(['"])\w{1,64}\1(?=[\s;&|)]|$)/g;
  * then run). No subshell, group, loop or function; no substitution but a literal `$(cat <<'EOF' …)`; every heredoc
  * behind a quoted opener, so its body is literal. No redirect of any kind (`>`, `>>`, `<`, `2>&1`) and no flag that
  * writes a file, so a quoted name is never a file written, copied or read into one. Anything else is not proved, and
- * the caller keeps its old answer.
+ * the caller keeps its old answer. `gh` (its core verbs, GH_WORDS, and no `--`) counts as a data program only when
+ * `gh` is set: the save gate, as the switch guard reads it. Not for the hook guard, where a gh flag can write a named
+ * file (`gh release download -O …`).
  */
-export function quotedDataOnly<T>(cmd: string, hitOf: (text: string) => T | null): boolean {
+export function quotedDataOnly<T>(cmd: string, hitOf: (text: string) => T | null, gh = false): boolean {
   const s = String(cmd ?? '');
   if (s.length > 64 * 1024 || /<<</.test(s) || /[<>]\(/.test(s)) return false;
   // Every `<<` is a quoted opener.
@@ -406,7 +412,8 @@ export function quotedDataOnly<T>(cmd: string, hitOf: (text: string) => T | null
     if (plain === null || /\$\(|`/.test(plain.replace(/'[^']*'/g, "''"))) return false;
     const w = words(plain);
     const prog = w[0] ?? '';
-    if (!DATA_PROGRAMS.test(prog) || w.some((x) => RENAMES.test(x) || x.startsWith('('))) return false;
+    const ghData = gh && prog === 'gh' && GH_WORDS.test(w[1] ?? '') && !w.some((x) => dequote(x) === '--');
+    if (!(DATA_PROGRAMS.test(prog) || ghData) || w.some((x) => RENAMES.test(x) || x.startsWith('('))) return false;
     // A redirect writes, copies or reads a file the quoted name may be (`echo x > 'trail-hooks.cjs'`).
     if (/[<>]/.test(unquotedText(plain).replace(/<<-?/g, ''))) return false;
     const d = w.map(dequote);
@@ -438,12 +445,15 @@ type Quiet = <T>(head: string, bodies: string[], hitOf: (text: string) => T | nu
 
 /** One simple command that only reads or prints its quoted text, with nothing it is given run. */
 function textProgram<T>(head: string, bodies: string[], hitOf: (text: string) => T | null): boolean {
+  // An interpreter fed its script on stdin (`python3 - <<'PY'`) is never text here: what its script runs can't be
+  // told from a list of escapes (`from os import system` slips any denylist), so the words in it are a run.
   const plain = withoutCatHeredocs(head);
   if (plain === null || !literalBodies(plain, bodies)) return false;
   const w = words(plain);
   const prog = w[0] ?? '';
   if (!TEXT_PROGRAMS.test(prog)) return false;
   if (prog === 'git' && !/^(?:commit|log|grep)$/.test(w[1] ?? '')) return false;
+  if (prog === 'gh' && (!GH_WORDS.test(w[1] ?? '') || w.some((x) => dequote(x) === '--'))) return false;
   if (runsFlag(prog, w)) return false;
   if (/awk$/.test(prog) && AWK_RUNS.test(plain)) return false;
   if (prog === 'sed' && w.slice(1).some((x) => SED_RUNS.test(unquote(x)))) return false;
